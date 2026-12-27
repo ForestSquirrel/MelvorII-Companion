@@ -64,7 +64,7 @@ public class FormatTests
         IReadOnlyDictionary<string, (string Component, byte[] Bytes)>? extra = null,
         IReadOnlyDictionary<string, IReadOnlyDictionary<string, byte[]>>? components = null,
         IReadOnlySet<string>? locked = null, IReadOnlyDictionary<string, double>? found = null,
-        IReadOnlyDictionary<string, double>? sold = null)
+        IReadOnlyDictionary<string, double>? sold = null, string activeSkill = "Mining", string activeAction = "Stone")
     {
         static byte[] Region(Action<BinaryWriter> body)
         {
@@ -128,7 +128,7 @@ public class FormatTests
             w.Write(version);
             w.Write((character ?? Guid.NewGuid()).ToByteArray()); w.Write(name); w.Write("Standard");
             w.Write((timestamp ?? new DateTime(2026, 11, 17, 0, 0, 0, DateTimeKind.Utc)).ToBinary());
-            w.Write("Mining"); w.Write(""); w.Write("Stone"); w.Write("");
+            w.Write(activeSkill); w.Write(""); w.Write(activeAction); w.Write("");
             w.Write(42); w.Write(1000L); w.Write(5L); w.Write(false);
             bool hasCombat = combatLoot is not null || prayers is not null;
             w.Write((hasCombat ? 2 : 1) + (triggered?.Count ?? 0) + (extra?.Count ?? 0) + (components?.Count ?? 0));

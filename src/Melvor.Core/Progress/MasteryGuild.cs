@@ -182,8 +182,9 @@ public sealed class MasteryGuild(GameData data)
                 points, hasGoal, goalProgress, goalMax, goalComplete, hasCondition, conditionMet, condProgress, condMax, hasTrigger, triggerMet,
                 definitelyDone ? true : maybeDone ? null : false));
         }
+        var ranks = OrderedRanks(data, entity.Id);
         return new MasteryGuildInfo(entity.Id, total, min, max,
-            RankFor(entity, total, min), RankFor(entity, total, max), done, unknown, [.. unknownKinds], taskInfos);
+            RankFor(ranks, total, min), RankFor(ranks, total, max), done, unknown, [.. unknownKinds], taskInfos);
     }
 
     /// <summary>Points a rank needs: ceil(total × PointPercentRequired) (MasteryGuildComponent.GetPointsForRank).</summary>
@@ -191,14 +192,20 @@ public sealed class MasteryGuild(GameData data)
         data.Get("MasteryGuildRank", rank) is { } r && r.Json.TryGetProperty("PointPercentRequired", out var p)
             ? (int)Math.Ceiling(total * p.GetDouble()) : int.MaxValue;
 
-    /// <summary>Highest rank with points ≥ ceil(total × PointPercentRequired) (MasteryGuildComponent.GetRankForPoints).</summary>
-    private string? RankFor(GameObject entity, int total, int points)
+    /// <summary>The game's order, shared by the save reader, upgrade search and activity loop.</summary>
+    public static IReadOnlyList<GameObject> OrderedRanks(GameData data, string skill)
     {
-        if (!entity.Json.TryGetProperty("MasteryGuildRanks", out var ranks)) return null;
-        var ordered = ranks.EnumerateArray()
-            .Select(x => x.TryGetProperty("Id", out var id) ? id.GetString() : x.GetString()).OfType<string>()
+        if (data.Get(GameData.EntityConfigType, skill) is not { } entity ||
+            !entity.Json.TryGetProperty("MasteryGuildRanks", out var ranks)) return [];
+        return ranks.EnumerateArray()
+            .Select(x => x.ValueKind == JsonValueKind.String ? x.GetString() : x.GetProperty("Id").GetString()).OfType<string>()
             .Select(id => data.Get("MasteryGuildRank", id)).OfType<GameObject>()
-            .OrderBy(r => r.Json.TryGetProperty("PointPercentRequired", out var p) ? p.GetDouble() : 0).ToList();
+            .OrderBy(r => r.Json.TryGetProperty("PointPercentRequired", out var p) ? p.GetDouble() : 0).ToArray();
+    }
+
+    /// <summary>Highest rank with points ≥ ceil(total × PointPercentRequired) (MasteryGuildComponent.GetRankForPoints).</summary>
+    public static string? RankFor(IReadOnlyList<GameObject> ordered, int total, int points)
+    {
         if (ordered.Count == 0) return null;
         var current = ordered[0];
         for (int i = 1; i < ordered.Count; i++)

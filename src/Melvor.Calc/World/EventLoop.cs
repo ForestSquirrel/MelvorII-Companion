@@ -1890,8 +1890,25 @@ public static class EventLoop
                     if (_gather is { } gat && gat.Item != Loot?.Item && gat.Target > S.Stock(gat.Item)
                         && NetOutput(r, gat.Item) is var net and > 0)
                         due.Add((Until(gat.Target - S.Stock(gat.Item), net, aph, timing, _phase), new StockReached(gat.Item)));
+                    // A selected order and an incidental rank can fall on
+                    // the very same action. Stop once, at whichever comes first.
+                    double guildAt = double.PositiveInfinity;
+                    string? guildName = null;
                     if (_guild is not null && r.Skill is null && _guild.Hours(S, r) is var work and > 0)
-                        due.Add((Until(work, 1, aph, timing, _phase), new GuildWorkDone(r.RowId, _guild.Name)));
+                    {
+                        guildAt = Until(work, 1, aph, timing, _phase);
+                        guildName = _guild.Name;
+                    }
+                    if (r.EnemyId is null && O.GuildProgress?.Next(S, entity, r, Loot is not null) is { } rank)
+                    {
+                        // Fractional rows have already credited the current
+                        // partial action. Whole-action rows have not.
+                        double gap = rank.Hours + (!timing.WholeActions && aph > 0 ? _phase / aph : 0);
+                        double promotion = Until(gap, 1, aph, WholeTiming, _phase);
+                        if (promotion < guildAt) (guildAt, guildName) = (promotion, rank.Rank);
+                    }
+                    if (guildName is not null)
+                        due.Add((guildAt, new GuildWorkDone(r.RowId, guildName)));
                 }
                 var view = new LaneView(S, T, Start.Time, _session.Online);
                 // Past the offline cap no game ticks run: lanes stand still until the player is back.
@@ -1973,22 +1990,41 @@ public static class EventLoop
                 paid is null ? Done(row, hours, _phase, WholeTiming) : null;
             if (hours > 0 && _session.Online && row?.EnemyId is not null && O.FightShopping is { } shopping)
                 OrderForFight(shopping, row, row.ActionsPerHour > 0 ? actions / row.ActionsPerHour : hours);
+            var before = S;
             (S, Counter) = EventLoop.Advance(S, Start, T + hours, row, hours, actions, Goal, Counter,
                 row is null ? Entity! : RowEntity, _isFree, _timingOnly ? null : _stretches, SkillKey, _session.Online, T, _gather?.Target, O.Slayer?.Sample ?? 0,
                 paid, SharedStats, CombatOdds, _order?.Action.Id ?? _guild?.Id, _gather?.Item, kills);
-            if (_guild is not null && row is not null && RowKey == SkillKey && actions > 0)
+            if (row is not null && actions > 0)
             {
-                S = _guild.Refresh(_guild.Credit(S, row, row.ActionsPerHour > 0 ? actions / row.ActionsPerHour : hours));
-                // The game awards the rank on the qualifying action, including
-                // when the XP goal ends the plan before the next decision.
-                if (_guild.Earned(S))
+                double working = row.ActionsPerHour > 0 ? actions / row.ActionsPerHour : hours;
+                string entity = RowEntity;
+                var order = RowKey == SkillKey ? _guild : null;
+                if (O.GuildProgress is { } progress && row.EnemyId is null && progress.Tracks(S, entity))
                 {
-                    var earned = new ActionTaken(_guild.Id, _guild.Name + " (Mastery Guild)", 0);
-                    _events.Add(new TimedEvent(T + hours, earned, ImmutableHashSet.Create(WorldInput.Guild)));
+                    S = progress.Credit(before, S, entity, row, working, paid);
+                    if (S.Guild[entity].RankMin is { } rank && rank != before.Guild[entity].RankMin)
+                        EarnRank("guild:" + rank, progress.Name(rank));
+                }
+                else if (order is not null)
+                {
+                    S = order.Refresh(order.Credit(S, row, working));
+                    if (order.Earned(S)) EarnRank(order.Id, order.Name);
+                }
+                if (order?.Earned(S) == true)
+                {
                     _guild = null;
                     _gather = null;
                     _supplying = null;
                 }
+            }
+
+            // A qualifying action earns the rank even if the XP goal ends
+            // the plan before the next decision.
+            void EarnRank(string id, string name)
+            {
+                var earned = new ActionTaken(id, name + " (Mastery Guild)", 0);
+                _events.Add(new TimedEvent(T + hours, earned, ImmutableHashSet.Create(WorldInput.Guild)));
+                _foodPrices = [];
             }
             if (row is null && hours > 0 && !_timingOnly && !_session.Capped && _waiting is { } wait)
                 _stretches[^1] = _stretches[^1] with { Name = O.Passive!.WaitFor(wait.Item), SupplyItem = wait.Item };

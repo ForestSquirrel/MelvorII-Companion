@@ -330,4 +330,54 @@ public class GuildRouteTests
         Assert.Equal(6, run.End.Statistics[Count]);
         Assert.Equal(Next, run.End.Guild[Skill].RankMin);
     }
+
+    private static GuildProgress Activities(GameData data) => new(data,
+    [
+        new(Skill, new GuildWork("Test:Create", "fletch", GuildMeasure.Action, 4)
+            { Counter = new GuildTaskCounter("Test:Create", 4) }, new HashSet<string> { "Test:Make" }, 1),
+        new(Skill, new GuildWork("Test:Gain", "fletch", GuildMeasure.ItemGained, 6)
+            { Statistic = Count, Subject = Bolts }, null, 1),
+    ]);
+
+    [Fact]
+    public void Ordinary_training_switches_rates_on_the_action_that_earns_the_rank()
+    {
+        using var data = Config();
+        var start = Start with
+        {
+            GuildTasks = Start.GuildTasks.Add("Test:Create", new(4, true, false)),
+            Guild = Start.Guild.SetItem(Skill, new(new Interval(1, 1), First, First, 1, 0, 2)),
+        };
+        var goal = new WorldGoal.Xp(Skill, 100) { RowIds = new HashSet<string> { "Test:Train" } };
+        var run = EventLoop.Run(start, new Rates(freeAlternative: true), "fletch", goal, new FastestPolicy(),
+            Loop with { GuildProgress = Activities(data) });
+        Assert.True(run.Reached);
+        Assert.Equal(0.8, run.Hours, 9); // six actions at 10 XP, then two at 20
+        Assert.Equal(8, run.End.Statistics[Count]);
+        Assert.Equal(2, run.End.Guild[Skill].TasksDone);
+        Assert.Equal(Next, run.End.Guild[Skill].RankMin);
+        Assert.Equal(0.6, Assert.Single(run.Events, e => e.Event is ActionTaken { Id: Rank }).Hours, 9);
+        Assert.All(run.Stretches, s => Assert.Null(s.ForUpgrade));
+        Assert.Equal(6, run.Stretches.Where(s => s.XpPerHour == 100).Sum(s => s.Actions), 9);
+        Assert.Equal(2, run.Stretches.Where(s => s.XpPerHour == 200).Sum(s => s.Actions), 9);
+    }
+
+    [Fact]
+    public void An_explicit_order_and_an_ordinary_activity_never_pay_the_same_credit_twice()
+    {
+        using var data = Config();
+        var world = Start with { Bank = Start.Bank.Add(Heads, new Flow(9)) };
+        var options = Loop with { GuildProgress = Activities(data) };
+        var half = Play(world, options: options with { HorizonHours = 0.2 });
+        Assert.Equal(2, half.End.GuildTasks["Test:Create"].Progress);
+        Assert.Equal(4, half.End.Statistics[Count]);
+        Assert.Equal(First, half.End.Guild[Skill].RankMin);
+        var rest = Play(half.End, options: options);
+        Assert.Equal(0.3, rest.Hours, 9);
+        Assert.Equal(4, rest.End.GuildTasks["Test:Create"].Progress);
+        Assert.Equal(8, rest.End.Statistics[Count]);
+        Assert.Single(rest.Events, e => e.Event is GuildWorkDone);
+        Assert.Equal(Next, rest.End.Guild[Skill].RankMin);
+        Assert.Single(rest.Events, e => e.Event is ActionTaken { Id: Rank });
+    }
 }

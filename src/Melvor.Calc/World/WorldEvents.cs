@@ -360,6 +360,8 @@ public sealed record LoopOptions
     public bool WholeActions { get; init; }
     /// <summary>Use small banked stacks first when they beat pricing the whole level.</summary>
     internal bool StockFirst { get; init; }
+    /// <summary>Credit ordinary skilling activities toward the player's Guild tasks.</summary>
+    public GuildProgress? GuildProgress { get; init; }
     /// <summary>One sample of future assignments. Absent for plans that only credit known tasks.</summary>
     public SlayerDraws? Slayer { get; init; }
     /// <summary>Declared away periods, in run hours (sorted by start, not overlapping).</summary>

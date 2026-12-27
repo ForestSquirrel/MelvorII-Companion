@@ -1,0 +1,146 @@
+using System.Collections.Concurrent;
+using Melvor.Calc.Planning;
+using Melvor.Core.Data;
+using Melvor.Core.Progress;
+
+namespace Melvor.Calc.World;
+
+/// <summary>Guild events for ordinary activities, including work done as a supplier.
+/// Compiled from the same definitions as the Guild task picker. One instance per search.</summary>
+public sealed class GuildProgress
+{
+    public sealed record Rule(string Entity, GuildWork Work, IReadOnlySet<string>? Rows, int Points);
+
+    private readonly GameData _data;
+    private readonly GuildRateInputs _inputs;
+
+    /// <summary>A cache key only. Always build the rates from the actual snapshot.</summary>
+    public WorldSnapshot ForRates(WorldSnapshot w) => _inputs.ForRates(w);
+    private readonly Dictionary<string, Rule[]> _bySkill;
+    private readonly ConcurrentDictionary<(string Entity, string Row), Rule[]> _byRow = new();
+    private readonly Dictionary<string, IReadOnlyList<GameObject>> _ranks;
+
+    public GuildProgress(GameData data, IEnumerable<Rule> rules)
+    {
+        _data = data;
+        _inputs = new(data);
+        _bySkill = rules.Where(r => r.Work.Counter is not null ||
+                r.Work.Measure is GuildMeasure.Action or GuildMeasure.ItemGained or GuildMeasure.Level or
+                    GuildMeasure.Technique or GuildMeasure.Techniques)
+            .GroupBy(r => r.Entity).ToDictionary(g => g.Key, g => g.ToArray(), StringComparer.Ordinal);
+        _ranks = _bySkill.Keys.ToDictionary(k => k, k => MasteryGuild.OrderedRanks(data, k), StringComparer.Ordinal);
+    }
+
+    private Rule[] Rules(string entity, PlanRow row) =>
+        _byRow.GetOrAdd((entity, row.RowId), static (key, all) =>
+            [.. all[key.Entity].Where(r => r.Rows is null || r.Rows.Contains(key.Row))], _bySkill);
+
+    internal bool Tracks(WorldSnapshot w, string entity) => _bySkill.ContainsKey(entity) && w.Guild.ContainsKey(entity);
+
+    // Only interrupt an activity for a new rank. Levels and technique changes
+    // have their own events. A sampled drop must actually arrive before it counts.
+    internal (double Hours, string Rank)? Next(WorldSnapshot w, string entity, PlanRow row, bool rolled)
+    {
+        if (!Tracks(w, entity) || !_ranks.TryGetValue(entity, out var ranks)) return null;
+        var standing = w.Guild[entity];
+        int total = standing.TotalPoints;
+        string? next = null;
+        int need = 0;
+        foreach (var rank in ranks)
+        {
+            need = MasteryGuild.PointsForRank(_data, rank.Id, total) - (int)standing.Points.Min;
+            if (need > 0) { next = rank.Id; break; }
+        }
+        if (next is null) return null;
+        List<(double Hours, int Points)>? due = null;
+        int possible = 0;
+        foreach (var rule in Rules(entity, row))
+        {
+            var work = rule.Work;
+            if (work.Measure is GuildMeasure.Level or GuildMeasure.Technique or GuildMeasure.Techniques ||
+                rolled && work.Measure is (GuildMeasure.ItemGained or GuildMeasure.Value)) continue;
+            if (work.Rate(row) is not (> 0 and var rate) || work.Left(w) is not (> 1e-9 and var left)) continue;
+            (due ??= []).Add((left / rate, rule.Points));
+            possible += rule.Points;
+        }
+        if (possible < need || due is null) return null;
+        due.Sort();
+        foreach (var (hours, points) in due)
+            if ((need -= points) <= 0) return (hours, _data.Get("MasteryGuildRank", next)?.DisplayName ?? next);
+        return null;
+    }
+
+    internal WorldSnapshot Credit(WorldSnapshot before, WorldSnapshot w, string entity, PlanRow row, double hours, LootRolls.Batch? paid)
+    {
+        var saved = w.GuildTasks;
+        var stats = w.Statistics.ToBuilder();
+        bool unlock = false;
+        void Gain(string key, double quantity)
+        {
+            double from = stats.TryGetValue(key, out double current) ? current : 0;
+            double to = from + quantity;
+            double whole = Math.Round(to);
+            if (Math.Abs(whole - to) < 1e-9) to = whole;
+            stats[key] = to;
+            unlock |= _inputs.ChangesRates(key, from, to);
+        }
+        // The game publishes one completion per course, shared across
+        // its paths. Only some courses also have an associated Guild task.
+        if (entity == Agility.Entity && row.RowId.IndexOf('/') is > 0 and var slash)
+            Gain(Agility.Entity + "CourseCompleted" + WorldSnapshot.StatisticKeySeparator + row.RowId[..slash],
+                row.ActionsPerHour * hours);
+        foreach (var (item, rate) in row.Gives)
+        {
+            double quantity = paid?.Amount(item, rate * hours) ?? rate * hours;
+            if (quantity > 0)
+                Gain(entity + "ItemGained" + WorldSnapshot.StatisticKeySeparator + item, quantity);
+        }
+        var rules = Rules(entity, row);
+        foreach (var rule in rules)
+        {
+            var work = rule.Work;
+            if (work.Counter is not { } counter) continue;
+            // Read every linked counter before applying any of the gains.
+            // One action can qualify for several tasks but never twice for one.
+            double current = counter.Read(before.GuildTasks);
+            if (current >= counter.Max) continue;
+            double gain = work.Measure == GuildMeasure.Value && paid is not null
+                ? row.Gives.Sum(item => paid.Amount(item.Key, item.Value * hours) * work.Units!.GetValueOrDefault(item.Key))
+                : work.Rate(row) * hours;
+            if (!(gain > 0)) continue;
+            double value = current + gain;
+            bool complete = value + 1e-9 >= counter.Max;
+            saved = saved.SetItem(counter.TaskId, new SavedMasteryTask(complete ? counter.Max : value, complete,
+                saved.GetValueOrDefault(counter.TaskId)?.TriggerMet == true));
+        }
+        var updated = stats.ToImmutable();
+        if (!unlock) _inputs.SameRates(w.Statistics, updated);
+        w = w with { GuildTasks = saved, Statistics = updated };
+        // The game awards base points once, on completion. Every compiled
+        // rule has one verifiable requirement. Unknown tasks remain unknown.
+        int earned = 0, done = 0;
+        foreach (var rule in rules)
+        {
+            var work = rule.Work;
+            if (work.Read(w) < work.Max || work.Read(before) >= work.Max) continue;
+            earned += rule.Points;
+            done++;
+        }
+        if (done == 0) return w;
+
+        var old = w.Guild[entity];
+        int low = (int)old.Points.Min + earned, high = (int)old.Points.Max + earned;
+        var ranks = _ranks[entity];
+        var standing = old with
+        {
+            Points = new Interval(low, high), TasksDone = old.TasksDone + done,
+            RankMin = MasteryGuild.RankFor(ranks, old.TotalPoints, low),
+            RankMax = MasteryGuild.RankFor(ranks, old.TotalPoints, high),
+        };
+        var standings = w.Guild.SetItem(entity, standing);
+        _inputs.Points(w.Guild, standings, entity);
+        return w with { Guild = standings };
+    }
+
+    internal string Name(string rank) => _data.Get("MasteryGuildRank", rank)?.DisplayName ?? rank;
+}

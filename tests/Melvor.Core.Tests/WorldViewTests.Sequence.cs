@@ -193,7 +193,7 @@ public partial class WorldViewTests
         }
 
         public void Load(int hour, int mining, int coal, int found, int studies, int trails = 50, int steel = 0,
-            IReadOnlyDictionary<string, double>? techniques = null, byte[]? combatStats = null, double? attackXp = null)
+            IReadOnlyDictionary<string, double>? techniques = null, byte[]? combatStats = null, double? attackXp = null, bool onCaveTrail = false)
         {
             var time = DateTime.UnixEpoch.AddYears(55).AddHours(hour);
             var entities = new Dictionary<string, IReadOnlyDictionary<string, byte[]>>();
@@ -205,8 +205,19 @@ public partial class WorldViewTests
                     parts["Statistics"] = FormatTests.KeyedStatistics("MelvorBase:AstrologyTimesConstellationStudied",
                         new Dictionary<string, double> { [Deedree] = studies }, constellation: true);
                 if (skill == "Agility")
+                {
+                    if (onCaveTrail)
+                    {
+                        using var active = new MemoryStream();
+                        using var path = new BinaryWriter(active);
+                        path.Write(true); path.Write(false);
+                        path.Write(true); path.Write("MelvorBase:DenseCaveTrail");
+                        path.Write(true); path.Write("MelvorBase:DenseCaveTrailAdvancedPath");
+                        parts["Action"] = active.ToArray();
+                    }
                     parts["Statistics"] = FormatTests.KeyedStatistics("MelvorBase:AgilityCourseCompleted",
                         new Dictionary<string, double> { ["MelvorBase:DenseCaveTrail"] = trails });
+                }
                 if (skill == "Agility" && techniques is not null)
                 {
                     using var bytes = new MemoryStream();
@@ -233,9 +244,11 @@ public partial class WorldViewTests
             }
             var bank = new Dictionary<string, int> { [Coal] = coal, [IronOre] = 40 };
             if (steel > 0) bank[Steel] = steel;
+            var discoveries = new Dictionary<string, double> { [Coal] = found };
+            if (onCaveTrail) discoveries["MelvorBase:MapToDenseCave"] = 1;
             File.WriteAllBytes(_path, FormatTests.SyntheticSave(version: 34, character: _id, timestamp: time,
                 bankItems: bank, components: entities,
-                found: new Dictionary<string, double> { [Coal] = found },
+                found: discoveries, activeSkill: onCaveTrail ? "Agility" : "Mining", activeAction: onCaveTrail ? "Dense Cave Trail" : "Stone",
                 opened: new Dictionary<string, double> { ["MelvorBase:BirdNest"] = 10 + hour }));
             File.SetLastWriteTimeUtc(_path, time);
             _watch.Poll();
@@ -305,6 +318,56 @@ public partial class WorldViewTests
         // The from-scratch restriction no longer hides the existing ingredients.
         var alone = Wait(w, w.Start(new("actions", "smithing", Rows: [Steel], Count: 2, Keep: req.Keep)));
         Assert.Equal(alone.BestHours, smith.PlanHours);
+    }
+
+    [GameDataFact]
+    public void Catching_ingredients_can_earn_a_Fishing_rank_for_the_following_goal()
+    {
+        const string pools = "MelvorBase:ShallowPools", raw = "MelvorBase:RawShrimp";
+        var xp = new Dictionary<string, (string, byte[])>
+        {
+            ["MelvorBase:Fishing"] = ("Experience", BitConverter.GetBytes(ExperienceTable.XpForLevel(92) - 1)),
+            ["MelvorBase:Cooking"] = ("Experience", BitConverter.GetBytes(0d)),
+        };
+        using var watch = SyntheticPlanner(out _, FormatTests.SyntheticSave(version: 34, extra: xp));
+        var (w, _) = Setup(out _, source: watch);
+        var plan = Wait(w, w.Start(new("sequence", Sequence:
+            [Work("cooking", "MelvorBase:Shrimp", 2), Work("fishing", pools, 1)],
+            Sources: Via(raw, WorldSources.Row("fishing", pools)))));
+        Assert.True(plan.Reached && plan.Tracking, plan.OutOfReach);
+        var fishing = plan.Stretches.Where(s => s.RowId == pools).ToArray();
+        var first = fishing[0];
+        Assert.Equal(1, first.GoalNumber);
+        Assert.False(first.Production!.Main);
+        Assert.Equal(1, first.Production.Actions);
+        var earned = Assert.Single(plan.Stretches, s => s.RowId == "guild:MelvorBase:ApprenticeAngler");
+        Assert.Equal(1, earned.GoalNumber);
+        Assert.Equal(first.To, earned.From, 9);
+        // Apprentice Angler grants +10% XP, including later supply runs.
+        var last = fishing[^1];
+        Assert.Equal(2, last.GoalNumber);
+        Assert.True(last.Production!.Main);
+        Assert.All(fishing.Skip(1), s => Assert.Equal(first.XpPerHour * 1.1, s.XpPerHour, 7));
+    }
+
+    [GameDataFact]
+    public void The_fiftieth_trail_in_an_earlier_goal_opens_Dense_Coal_for_later_goals()
+    {
+        const string trail = "MelvorBase:DenseCaveTrail/MelvorBase:DenseCaveTrailAdvancedPath";
+        const string dense = "MelvorBase:DenseCoal";
+        using var saves = new SequenceSaves();
+        saves.Load(1, 94, 40, 1000, 40, trails: 49, onCaveTrail: true);
+        var w = saves.View;
+        var req = new WorldPlanRequestDto("sequence", FreeInputs: true, Sequence:
+            [Work("agility", trail, 1), Have(Coal, 10, true)], Sources: Via(Coal, "row:mining/" + dense));
+        var route = Wait(w, w.Start(req));
+        Assert.True(route.Parts![0].Reached, route.Parts[0].OutOfReach);
+        Assert.True(route.Tracking && route.Reached, route.OutOfReach);
+        Assert.Equal(1, Assert.Single(route.Stretches, s => s.RowId == trail).Production!.Actions);
+        Assert.Contains(route.Stretches, s => s.GoalNumber == 2 && s.RowId == dense);
+        Assert.Equal(1, saves.Seen(0, 1).Production!.Target);
+        saves.Load(2, 94, 40, 1000, 40, trails: 50, onCaveTrail: true);
+        Assert.Contains("Dense Coal", saves.Seen(1, 2).Next);
     }
 
     [GameDataFact]
@@ -501,7 +564,12 @@ public partial class WorldViewTests
         Assert.Equal("Coal", Assert.Single(r.LevelChoice!.Rows).Value);
         Assert.False(r.LevelChoice.FromScratch);
         Assert.Equal(Coal, Assert.Single(r.BestWays).Id);
-        Assert.Equal(Coal, Assert.Single(MiningRuns(saves.Calc, r.Stretches)).RowId);
+        // A rank can split an uninterrupted Coal choice into two rates.
+        // Include all Mining suppliers in the restriction and the XP total.
+        var mining = MiningRuns(saves.Calc, r.Stretches);
+        Assert.Equal([Coal], mining.Select(s => s.RowId).Distinct());
+        Assert.Equal(ExperienceTable.XpForLevel(95) - ExperienceTable.XpForLevel(94),
+            mining.Sum(s => (s.To - s.From) * s.XpPerHour), 5);
         Assert.Equal(r.BestHours!.Value, w.Track().PlanHours!.Value, 8);
         var before = w.Track();
         Assert.Equal(r.LevelChoice, before.LevelChoice);

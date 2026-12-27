@@ -75,6 +75,10 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
 {
     private readonly Lazy<IReadOnlyDictionary<string, SkillTask>> _tasks = new(() => Build(lk, calc, mastery));
 
+    public GuildProgress Progress() => new(lk.Data, _tasks.Value.Values
+        .Where(t => !t.Info.Combat && t.Info.Key is not ("farming" or "ranching") && t.Work is not null)
+        .Select(t => new GuildProgress.Rule(t.Info.Skill.Id, t.Work!, t.Rows, t.Info.Points)));
+
     public bool Supports(string id) => _tasks.Value.TryGetValue(id, out var t) && (t.Work is not null || t.Equipment is not null);
 
     public IReadOnlyList<WorldSkillTaskDto> Unfinished(WorldSnapshot world, IWorldRates rates, IWorldRates baited)

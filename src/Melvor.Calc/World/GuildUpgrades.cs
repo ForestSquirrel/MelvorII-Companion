@@ -15,7 +15,7 @@ public sealed class GuildUpgrades(GameData data, IWorldRates rates, IReadOnlyDic
 {
     private readonly MasteryGuild _guild = new(data);
     private readonly GuildRoute.Gains _gains = new();
-    private readonly Dictionary<string, List<GameObject>> _ranks = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, IReadOnlyList<GameObject>> _ranks = new(StringComparer.Ordinal);
 
     // Prefer a fully priced order. An unpriced supply can still be tried
     // in the activity loop if no known route covers the remaining points.
@@ -30,12 +30,7 @@ public sealed class GuildUpgrades(GameData data, IWorldRates rates, IReadOnlyDic
     {
         if (WorldCombat.Key(entity) is not null || !w.Guild.TryGetValue(entity, out var g) || g.TotalPoints <= 0) return null;
         if (!_ranks.TryGetValue(entity, out var ranks))
-        {
-            if (data.Get(GameData.EntityConfigType, entity) is not { } config || !config.Json.TryGetProperty("MasteryGuildRanks", out var ids)) return null;
-            _ranks[entity] = ranks = ids.EnumerateArray().Select(i => i.ValueKind == JsonValueKind.String ? i.GetString() : ActionCtx.Str(i, "Id"))
-                .OfType<string>().Select(id => data.Get("MasteryGuildRank", id)).OfType<GameObject>()
-                .OrderBy(r => ActionCtx.Num(r.Json, "PointPercentRequired")).ToList();
-        }
+            _ranks[entity] = ranks = MasteryGuild.OrderedRanks(data, entity);
         return ranks.FirstOrDefault(r => MasteryGuild.PointsForRank(data, r.Id, g.TotalPoints) > g.Points.Min);
     }
 

@@ -1722,6 +1722,14 @@ the work unfinished. These rank orders have neither `equipChance` nor
 `detourHours`. Other goals can still compare optional Guild ranks
 using estimated supply times.
 
+An ordinary skilling activity can earn the same “Rank earned” entry,
+including while it supplies another goal. These steps keep their own
+activity label. The plan applies the new rank to subsequent actions
+and carries the updated counters into the next goal. Progress uses
+expected yields, except where the plan has rolled a particular item.
+In that case only the simulated drop counts toward item and sale value
+tasks. Agility counts a course once per lap, regardless of path.
+
 Skilling level plans also gather the items for a shop upgrade. The
 supplier may only spend currency above the purchase price. Both
 balances are checked again before the shop takes payment. A short

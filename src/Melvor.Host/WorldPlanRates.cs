@@ -36,6 +36,7 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
     // selected. Both balances already exclude the protected bank copies.
     internal sealed record FightStock(WorldSnapshot Owned, WorldSnapshot Supplies);
     internal FightStock? SetAside { get; set; }
+    internal GuildProgress? GuildProgress { get; set; }
 
     internal void OnSave(WorldSnapshot world, WorldSnapshot? full = null)
     {
@@ -311,8 +312,14 @@ internal sealed class WorldPlanRates(PlannerView planner, PlanRequestDto request
         var last = _lastShape.Value;
         if (last is null || !ReferenceEquals(last.World, world))
         {
-            var setup = FixedInputs(world);
-            var hash = last is not null && setup.SharesSections(last.Fixed) ? last.Hash : _shapes.GetValue(world, Shape);
+            var setup = FixedInputs(GuildProgress?.ForRates(world) ?? world);
+            string hash;
+            if (last is not null && setup.SharesSections(last.Fixed)) hash = last.Hash;
+            else if (!_shapes.TryGetValue(world, out hash!))
+            {
+                hash = setup.Hash;
+                _shapes.AddOrUpdate(world, hash);
+            }
             _lastShape.Value = last = new(world, setup, hash);
         }
         return HasMeal(world) ? last.Hash + "|fed" : last.Hash;

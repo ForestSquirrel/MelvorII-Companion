@@ -7,7 +7,7 @@ using Melvor.Host;
 
 namespace Melvor.Core.Tests;
 
-public class SkillGuildTests
+public partial class SkillGuildTests
 {
     private static readonly DateTime Epoch = new(2026, 12, 26, 0, 0, 0, DateTimeKind.Utc);
     private const string Key = "crafting", Entity = "MelvorBase:Crafting", TaskId = "task", Item = "gems", Input = "ore";
