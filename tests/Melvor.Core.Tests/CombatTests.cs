@@ -171,6 +171,87 @@ public class CombatEngineTests(Xunit.Abstractions.ITestOutputHelper output)
         foreach (var (id, ms) in slow.OrderByDescending(x => x.Item2).Take(15)) output.WriteLine($"  {ms:0} ms {id}");
     }
 
+    private static ModifierSet AtFightStart(params (string Kind, string Id)[] effects)
+    {
+        var mods = new ModifierSet();
+        foreach (var (kind, id) in effects)
+        {
+            var bonus = new
+            {
+                Character = new { Entity = CombatFight.Entity, Component = "Player" },
+                Modifier = new
+                {
+                    Effect = new { Type = "MelvorBase:" + kind, Data = new { Effect = "MelvorBase:" + id, Configuration = new { } } },
+                    Trigger = new { Type = "MelvorBase:AtStartOfFight", Data = new { } },
+                    AppliesTo = "Target",
+                },
+                Chance = 1,
+            };
+            mods.Add(new ModifierSource("Test", id),
+                System.Text.Json.JsonSerializer.SerializeToElement(new { CombatEffect = new[] { bonus } }));
+        }
+        return mods;
+    }
+
+    [GameDataFact]
+    public void Effects_expiring_on_the_same_tick_both_pay_their_final_proc()
+    {
+        var (l, levels) = Melee99();
+        var data = TestEnv.Data;
+        var enemy = data.Get("Enemy", "MelvorBase:RedDragon")!;
+        var mods = AtFightStart(("DamageOverTime", "Suffocate"), ("DamageOverTime", "Asphyxiate"));
+        var setup = new CombatSetupInput(data, levels, l, mods, enemy, null, null);
+        var sim = new CombatEngine(setup, 87);
+        var t = sim.Tally;
+        sim.Run(e => e.Tally.Applied.Count >= 2, 300);
+        long start = sim.Tick;
+        // Both effects proc every 1.5 s, four times. Removing the first must
+        // leave the second on the same tick, even across a timed replay stop.
+        const int interval = 90;
+        sim.RunUntilDeath(start + interval, 1000, default);
+        var first = t.DamageDealt["Suffocate"];
+        var second = t.DamageDealt["Asphyxiate"];
+        Assert.True(first > 0 && second > 0);
+        sim.RunUntilDeath(start + interval * 4 - 1, 1000, default);
+        Assert.Equal(3 * first, t.DamageDealt["Suffocate"]);
+        Assert.Equal(3 * second, t.DamageDealt["Asphyxiate"]);
+        sim.RunUntilDeath(start + interval * 4, 1000, default);
+        Assert.Equal(4 * first, t.DamageDealt["Suffocate"]);
+        Assert.Equal(4 * second, t.DamageDealt["Asphyxiate"]);
+        sim.RunUntilDeath(start + interval * 5, 1000, default);
+        Assert.Equal(0, t.Kills);
+        Assert.Equal(interval * 4, t.Uptime["enemy:MelvorBase:Suffocate"]);
+        Assert.Equal(interval * 4, t.Uptime["enemy:MelvorBase:Asphyxiate"]);
+    }
+
+    [GameDataFact]
+    public void An_effect_applied_by_an_expiring_effect_gets_all_its_own_turns()
+    {
+        var (l, levels) = Melee99();
+        var data = TestEnv.Data;
+        // A low-damage fight with no special attacks lasts all six turns.
+        levels["MelvorBase:Strength"] = levels["MelvorBase:Attack"] = 1;
+        var enemy = data.Get("Enemy", "MelvorBase:MangroveCaterpillar")!;
+        var mods = AtFightStart(("TurnCounting", "Starblight"));
+        var sim = new CombatEngine(new CombatSetupInput(data, levels, l, mods, enemy, null, null), 14);
+        var t = sim.Tally;
+        const string first = "enemy:MelvorBase:Starblight", next = "enemy:MelvorBase:Starblighted";
+        sim.Run(e => e.Tally.Applied.ContainsKey(next), 1500);
+        Assert.Equal(1, t.EnemyTurns);
+        Assert.Equal(1, t.Applied[first]);
+        Assert.Equal(1, t.Applied[next]);
+        long start = sim.Tick;
+        // The replacement subscribes to TurnEnded while its predecessor
+        // is being removed. Its five turns start with the following turn.
+        sim.Run(e => e.Tally.EnemyTurns >= 6, 3000);
+        Assert.Equal(6, t.EnemyTurns);
+        Assert.Equal(0, t.Kills + t.Deaths);
+        Assert.Equal(sim.Tick - start, t.Uptime[next]);
+        long active = t.Uptime[next];
+        sim.RunUntilDeath(sim.Tick + 10, 1000, default);
+        Assert.Equal(active, t.Uptime[next]);
+    }
+
     private static ModifierSet WithOnHit(string type, string effect, double chance)
     {
         var m = new ModifierSet();
@@ -194,6 +275,39 @@ public class CombatEngineTests(Xunit.Abstractions.ITestOutputHelper output)
         var engine = new CombatEngine(new CombatSetupInput(TestEnv.Data, levels, l, mods, enemy, null, new CombatFood("MelvorBase:Shark", null, mods)), 7);
         engine.Run(e => e.Tally.Kills >= 1500, (long)(50 * CombatEngine.TicksPerHour));
         return engine.Tally;
+    }
+
+    [GameDataFact]
+    public void Repeated_loot_stacks_keep_separate_weights_and_doubling_rules()
+    {
+        const string bone = "MelvorBase:Bone", log = "MelvorBase:NormalLog", gp = "MelvorBase:GoldPieces";
+        var data = TestEnv.Data;
+        var enemy = data.Get("Enemy", "MelvorBase:Golbin")!;
+        var drops = System.Text.Json.JsonSerializer.SerializeToElement(new
+        {
+            FixedItems = new[] { new { Item = bone, MinQuantity = 1, MaxQuantity = 3 } },
+            ItemTables = new[]
+            {
+                new
+                {
+                    Chance = 0.5,
+                    Table = new[]
+                    {
+                        new { Item = bone, MinQuantity = 4, MaxQuantity = 4, Weight = 1 },
+                        new { Item = log, MinQuantity = 1, MaxQuantity = 3, Weight = 3 },
+                    },
+                },
+            },
+            FixedCurrencies = new[] { new { Currency = gp, MinQuantity = 5, MaxQuantity = 7 } },
+        });
+        var rewards = new CombatLootTable(data, enemy, drops, itemDoubling: 0.5, buryDoubling: 1, currencyDoubling: 0.25);
+        Assert.True(Assert.Single(rewards.Items).Buriable);
+        var table = Assert.Single(rewards.Tables);
+        Assert.Equal(4, table.Total);
+        Assert.NotNull(table.Choices);
+        Assert.Equal([1d, 4d], table.Choices.Select(x => x.Cumulative));
+        Assert.False(table.Choices[1].Item.Buriable);
+        Assert.Equal([(bone, 6d), (bone, 1.5d), (log, 1.125d), (gp, 7.5d)], rewards.Expected);
     }
 
     [GameDataFact]

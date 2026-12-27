@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using Melvor.Core.Data;
 using Melvor.Core.Modifiers;
@@ -73,7 +74,18 @@ public sealed class CombatTally
 
     internal string? OutOfSuppliesHint(CombatEngine e) => e.OutOfSupplies ? e.OutOfSuppliesReason : null;
 
-    internal static void Add(Dictionary<string, double> d, string k, double v) { if (v != 0) d[k] = d.GetValueOrDefault(k) + v; }
+    internal static void Add(Dictionary<string, double> totals, string key, double amount)
+    {
+        if (amount == 0) return;
+        ref double value = ref CollectionsMarshal.GetValueRefOrAddDefault(totals, key, out _);
+        value += amount;
+    }
+
+    internal static void Count(Dictionary<string, long> totals, string key, long amount = 1)
+    {
+        ref long value = ref CollectionsMarshal.GetValueRefOrAddDefault(totals, key, out _);
+        value += amount;
+    }
 }
 
 /// <summary>
@@ -116,6 +128,43 @@ public sealed class CombatEngine
         public int Priority => Kind switch { TurnKind.Idle => 0, TurnKind.Stunned => 1, _ => 2 };
     }
 
+    // The game snapshots the active effects separately for each fighter.
+    // Turn and attack handlers can also unsubscribe or add another handler.
+    // Keep the membership of the current event fixed, but let a nested or
+    // later event see changes immediately. The Effect instances stay live.
+    private sealed class EffectList
+    {
+        private readonly List<Effect> _items = [];
+        private Effect[]? _snapshot = [];
+        public Effect[] Snapshot => _snapshot ??= _items.ToArray();
+
+        public void Add(Effect effect)
+        {
+            _items.Add(effect);
+            _snapshot = null;
+        }
+
+        public bool Remove(Effect effect)
+        {
+            if (!_items.Remove(effect)) return false;
+            _snapshot = null;
+            return true;
+        }
+
+        public void Clear()
+        {
+            _items.Clear();
+            _snapshot = [];
+        }
+
+        public Effect? Find(EffectDef def)
+        {
+            foreach (var e in _items)
+                if (e.Def == def) return e;
+            return null;
+        }
+    }
+
     private sealed class Fighter(bool isPlayer)
     {
         public readonly bool IsPlayer = isPlayer;
@@ -127,10 +176,10 @@ public sealed class CombatEngine
         public Turn? Next;
         public int TurnTicks;
         public int LastAttackDamage;
-        public readonly List<Effect> Effects = [];
-        public readonly List<Effect> TurnEndedSubs = [], FightEndedSubs = [], AttackedSubs = [], DefendedSubs = [];
+        public readonly EffectList Effects = new();
+        public readonly EffectList TurnEndedSubs = new(), FightEndedSubs = new(), AttackedSubs = new(), DefendedSubs = new();
         public List<(AttackDef Attack, double Chance)> Attacks = [];
-        public readonly List<EffectApplier> Triggers = [];
+        public EffectApplier[] Triggers = [];
         public string DamageType = "MelvorBase:Normal";
     }
 
@@ -152,7 +201,7 @@ public sealed class CombatEngine
         public required CombatantStats P, E;
         public double HitPE, HitEP, ResPE, ResEP, ResPP, ResEE, FromPE, FromEP, FromAtkPE, FromAtkEP, ReflectP, ReflectE, DoubleWardP, DoubleWardE;
         public bool ImmuneE, ImmuneP; // E immune to P's attacks / P immune to E's
-        public readonly Dictionary<string, double> EffectStats = new(StringComparer.Ordinal);
+        public readonly Dictionary<(bool Player, string Stat, string Effect), double> EffectStats = new();
     }
 
     /// <summary>What changes with the enemy: its stances, attacks, and the fight modifiers with its passives.</summary>
@@ -163,7 +212,7 @@ public sealed class CombatEngine
         public required List<(AttackDef, double)> Attacks;
         public required string DamageType, Element;
         public required ModifierSet Base;
-        public required List<EffectApplier> PlayerTriggers, EnemyTriggers;
+        public required EffectApplier[] PlayerTriggers, EnemyTriggers;
     }
 
     private readonly Dictionary<string, EnemyCtx> _ctxs = new(StringComparer.Ordinal);
@@ -187,7 +236,7 @@ public sealed class CombatEngine
     private readonly Fighter _p = new(true), _e = new(false);
     private readonly Fighter[] _fighters;
     private readonly List<Fighter> _effectOrder = [];
-    private readonly Dictionary<string, StatState> _cache = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Enemy, string Stance, bool Fighting, string Effects), StatState> _cache = new();
     private StatState _s = null!;
     private bool _dirty = true;
     private readonly string _playerStyle, _playerElement;
@@ -466,7 +515,7 @@ public sealed class CombatEngine
                 ? ea.EnumerateArray().Select(x => (ActionCtx.Str(x, "Attack") ?? "", ActionCtx.Num(x, "Chance"))).ToList() : []),
             DamageType = ActionCtx.Str(enemy.Json, "DamageType") ?? "MelvorBase:Normal",
             Element = ActionCtx.Str(enemy.Json, "Element") ?? "MelvorBase:Neutral",
-            PlayerTriggers = appliers.Where(a => a.OnPlayer).ToList(), EnemyTriggers = appliers.Where(a => !a.OnPlayer).ToList(),
+            PlayerTriggers = appliers.Where(a => a.OnPlayer).ToArray(), EnemyTriggers = appliers.Where(a => !a.OnPlayer).ToArray(),
         };
         _ctxs[enemy.Id] = c;
         return c;
@@ -478,8 +527,8 @@ public sealed class CombatEngine
         _ctx = Ctx(enemy);
         _e.Attacks = _ctx.Attacks;
         _e.DamageType = _ctx.DamageType;
-        _p.Triggers.Clear(); _p.Triggers.AddRange(_ctx.PlayerTriggers);
-        _e.Triggers.Clear(); _e.Triggers.AddRange(_ctx.EnemyTriggers);
+        _p.Triggers = _ctx.PlayerTriggers;
+        _e.Triggers = _ctx.EnemyTriggers;
         Dirty();
     }
 
@@ -517,15 +566,15 @@ public sealed class CombatEngine
     {
         if (!_dirty) return;
         _dirty = false;
-        var parts = new List<string>();
+        List<string>? parts = null;
         foreach (var f in _fighters)
-            foreach (var e in f.Effects)
-                if (e.ModMult > 0 && e.Def.Modifiers is not null) parts.Add($"{e.Key}×{e.ModMult}");
-        parts.Sort(StringComparer.Ordinal);
-        string key = $"{_ctx.Enemy.Id}|{_enemyStance}|{(_state == State.Fighting ? 1 : 0)}|{string.Join(",", parts)}";
+            foreach (var e in f.Effects.Snapshot)
+                if (e.ModMult > 0 && e.Def.Modifiers is not null) (parts ??= []).Add($"{e.Key}×{e.ModMult}");
+        parts?.Sort(StringComparer.Ordinal);
+        var key = (_ctx.Enemy.Id, _enemyStance, _state == State.Fighting, parts is null ? "" : string.Join(",", parts));
         if (!_cache.TryGetValue(key, out var st))
         {
-            st = Build(parts.Count == 0 ? [] : [.. _p.Effects.Concat(_e.Effects).Where(e => e.ModMult > 0 && e.Def.Modifiers is not null)]);
+            st = Build(parts is null ? [] : [.. _p.Effects.Snapshot.Concat(_e.Effects.Snapshot).Where(e => e.ModMult > 0 && e.Def.Modifiers is not null)]);
             if (_cache.Count > 20_000) _cache.Clear();
             _cache[key] = st;
         }
@@ -573,7 +622,7 @@ public sealed class CombatEngine
     private double EffectStat(Fighter f, string name, string effectId)
     {
         Refresh();
-        string k = $"{f.Side}|{name}|{effectId}";
+        var k = (f.IsPlayer, name, effectId);
         if (!_s.EffectStats.TryGetValue(k, out var v)) _s.EffectStats[k] = v = CombatModel.EffectStat(S(f), _s.Mods, name, effectId);
         return v;
     }
@@ -664,7 +713,7 @@ public sealed class CombatEngine
         {
             T(f.TurnTicks);
             if (f.Current.IsExecuting) T(f.Current.HitTicks);
-            foreach (var e in f.Effects) T(e.ProcTicks);
+            foreach (var e in f.Effects.Snapshot) T(e.ProcTicks);
         }
         T(_spawnTicks);
         return m == long.MaxValue ? 1 : m;
@@ -676,10 +725,10 @@ public sealed class CombatEngine
         {
             if (f.TurnTicks > 0) f.TurnTicks -= (int)n;
             if (f.Current.IsExecuting && f.Current.HitTicks > 0) f.Current.HitTicks -= (int)n;
-            foreach (var e in f.Effects)
+            foreach (var e in f.Effects.Snapshot)
             {
                 if (e.ProcTicks > 0) e.ProcTicks -= (int)n;
-                Tally.Uptime[e.Key] = Tally.Uptime.GetValueOrDefault(e.Key) + n;
+                CombatTally.Count(Tally.Uptime, e.Key, n);
             }
         }
         if (_spawnTicks > 0) _spawnTicks -= (int)n;
@@ -691,11 +740,11 @@ public sealed class CombatEngine
     private void DoTick()
     {
         foreach (var f in _fighters)
-            foreach (var e in f.Effects) Tally.Uptime[e.Key] = Tally.Uptime.GetValueOrDefault(e.Key) + 1;
+            foreach (var e in f.Effects.Snapshot) CombatTally.Count(Tally.Uptime, e.Key);
         // CombatEffectsComponent.Tick: every active effect's timer, per character in first-use order.
         // The list only grows. A fighter first seen during this tick waits until the next one.
         for (int i = 0, count = _effectOrder.Count; i < count; i++)
-            foreach (var e in _effectOrder[i].Effects.ToArray())
+            foreach (var e in _effectOrder[i].Effects.Snapshot)
                 if (e.Active && e.ProcTicks > 0 && --e.ProcTicks == 0) DotFired(e);
         FighterTick(_p);
         FighterTick(_e);
@@ -767,7 +816,7 @@ public sealed class CombatEngine
     {
         Tally.Dungeons++;
         if (Tally.Dungeons <= 3) Log.Add(new SimLogEntry(Tally.Hours, "dungeon", _dungeon!.Id, $"{_dungeon.DisplayName} completed ({Tally.Dungeons})"));
-        if (_dungeon!.Json.TryGetProperty("Rewards", out var r) && r.ValueKind == JsonValueKind.Object) RollDrops(r);
+        RollDrops(_dungeon!, "Rewards");
     }
 
     private void StartFighting()
@@ -798,7 +847,7 @@ public sealed class CombatEngine
         f.HasTarget = false;
         SetNewTurn(f, new Turn(TurnKind.Idle));
         f.LastAttackDamage = 0;
-        foreach (var e in f.FightEndedSubs.ToArray()) Remove(e);
+        foreach (var e in f.FightEndedSubs.Snapshot) Remove(e);
     }
 
     private void DeathTick(Fighter f)
@@ -834,7 +883,7 @@ public sealed class CombatEngine
         var e = S(_e);
         foreach (var (skill, per, pct) in _xp) AddXp(skill, per * (4.0 * e.BaseArmour + 50.0 * e.BaseMaxWard) * (1 + pct));
         SlayerTaskKill(e.BaseMaxHitpoints);
-        if (_dropsLoot) RollLoot();
+        if (_dropsLoot) RollDrops(_ctx.Enemy, "Drops");
     }
 
     public const string SlayerEntity = "MelvorBase:Slayer";
@@ -921,86 +970,54 @@ public sealed class CombatEngine
         }
     }
 
-    private void RollLoot()
-    {
-        if (_ctx.Enemy.Json.TryGetProperty("Drops", out var d) && d.ValueKind == JsonValueKind.Object) RollDrops(d);
-    }
+    // Each run pays one enemy's loot or the dungeon's rewards. Reuse
+    // the parsed table across kills and changes of wave or equipment.
+    private CombatLootTable? _loot;
 
     /// <summary>CombatLootComponent.ProvideDrops (enemy drops or a dungeon's rewards).</summary>
-    private void RollDrops(JsonElement d)
+    private void RollDrops(GameObject source, string property)
     {
-        AddExpectedDrops(d);
-        bool doubling = Roll(_itemDoubling);
-        void Item(string id, int qty)
+        if (!ReferenceEquals(_loot?.Source, source))
         {
-            if (doubling) qty *= 2;
-            if (_data.Get("Item", id)?.Json is { } ij && ij.TryGetProperty("Capabilities", out var c) && c.ValueKind == JsonValueKind.Object
-                && c.TryGetProperty("MelvorBase:Bury", out _) && Roll(_buriableDoubling)) qty *= 2;
-            CombatTally.Add(Tally.Drops, id, qty);
-            Tally.DropEvents[id] = Tally.DropEvents.GetValueOrDefault(id) + 1;
+            if (!source.Json.TryGetProperty(property, out var drops) || drops.ValueKind != JsonValueKind.Object) return;
+            _loot = new CombatLootTable(_data, source, drops, _itemDoubling, _buriableDoubling, _currencyDoubling);
         }
-        if (d.TryGetProperty("FixedItems", out var fi))
-            foreach (var x in fi.EnumerateArray())
-                if (ActionCtx.Str(x, "Item") is { } id) Item(id, Inclusive((int)ActionCtx.Num(x, "MinQuantity"), (int)ActionCtx.Num(x, "MaxQuantity")));
-        if (d.TryGetProperty("ItemTables", out var it))
-            foreach (var t in it.EnumerateArray())
-            {
-                if (!Roll(ActionCtx.Num(t, "Chance")) || !t.TryGetProperty("Table", out var tab)) continue;
-                var rows = tab.EnumerateArray().ToList();
-                int total = (int)rows.Sum(x => ActionCtx.Num(x, "Weight"));
-                int roll = _rng.Next(Math.Max(1, total));
-                double sum = 0;
-                foreach (var x in rows)
-                {
-                    sum += ActionCtx.Num(x, "Weight");
-                    if (roll >= sum) continue;
-                    if (ActionCtx.Str(x, "Item") is { } id)
-                    {
-                        Item(id, Inclusive((int)ActionCtx.Num(x, "MinQuantity"), (int)ActionCtx.Num(x, "MaxQuantity")));
-                        if (Tally.Drops.GetValueOrDefault(id) <= 2 && ActionCtx.Num(t, "Chance") * ActionCtx.Num(x, "Weight") / Math.Max(1, total) < 0.01)
-                            Log.Add(new SimLogEntry(Tally.Hours, "drop", id, $"Rare drop (kill {Tally.Kills:N0})"));
-                    }
-                    break;
-                }
-            }
-        if (d.TryGetProperty("FixedCurrencies", out var fc))
-            foreach (var x in fc.EnumerateArray())
-                if (ActionCtx.Str(x, "Currency") is { } id)
-                {
-                    long q = Inclusive((int)ActionCtx.Num(x, "MinQuantity"), (int)ActionCtx.Num(x, "MaxQuantity"));
-                    if (Roll(_currencyDoubling)) q *= 2;
-                    CombatTally.Add(Tally.Drops, id, q);
-                    Tally.DropEvents[id] = Tally.DropEvents.GetValueOrDefault(id) + 1;
-                }
-    }
+        foreach (var (id, amount) in _loot.Expected) CombatTally.Add(Tally.ExpectedDrops, id, amount);
 
-    /// <summary>The expected value of one <see cref="RollDrops"/> into <see cref="CombatTally.ExpectedDrops"/> (rolls no dice).</summary>
-    private void AddExpectedDrops(JsonElement d)
-    {
-        double itemX = 1 + Math.Clamp(_itemDoubling, 0, 1), currencyX = 1 + Math.Clamp(_currencyDoubling, 0, 1);
-        double Mean(JsonElement x) => (Math.Floor(ActionCtx.Num(x, "MinQuantity")) + Math.Max(Math.Floor(ActionCtx.Num(x, "MinQuantity")), Math.Floor(ActionCtx.Num(x, "MaxQuantity")))) / 2;
-        void Item(string id, double qty)
+        // A single item double applies to the whole kill. The extra roll
+        // for burying applies separately to each stack, in table order.
+        bool doubling = Roll(_itemDoubling);
+        void Item(CombatLootTable.Stack stack)
         {
-            if (_data.Get("Item", id)?.Json is { } ij && ij.TryGetProperty("Capabilities", out var c) && c.ValueKind == JsonValueKind.Object
-                && c.TryGetProperty("MelvorBase:Bury", out _)) qty *= 1 + Math.Clamp(_buriableDoubling, 0, 1);
-            CombatTally.Add(Tally.ExpectedDrops, id, qty * itemX);
+            if (stack.Id is not { } id) return;
+            int qty = Inclusive(stack.Min, stack.Max);
+            if (doubling) qty *= 2;
+            if (stack.Buriable && Roll(_buriableDoubling)) qty *= 2;
+            CombatTally.Add(Tally.Drops, id, qty);
+            CombatTally.Count(Tally.DropEvents, id);
         }
-        if (d.TryGetProperty("FixedItems", out var fi))
-            foreach (var x in fi.EnumerateArray())
-                if (ActionCtx.Str(x, "Item") is { } id) Item(id, Mean(x));
-        if (d.TryGetProperty("ItemTables", out var it))
-            foreach (var t in it.EnumerateArray())
+        foreach (var stack in _loot.Items) Item(stack);
+        foreach (var table in _loot.Tables)
+        {
+            if (!Roll(table.Chance) || table.Choices is null) continue;
+            int roll = _rng.Next(table.Total);
+            foreach (var choice in table.Choices)
             {
-                double chance = Math.Clamp(ActionCtx.Num(t, "Chance"), 0, 1);
-                if (chance <= 0 || !t.TryGetProperty("Table", out var tab)) continue;
-                double total = tab.EnumerateArray().Sum(x => ActionCtx.Num(x, "Weight"));
-                if (total <= 0) continue;
-                foreach (var x in tab.EnumerateArray())
-                    if (ActionCtx.Str(x, "Item") is { } id) Item(id, chance * ActionCtx.Num(x, "Weight") / total * Mean(x));
+                if (roll >= choice.Cumulative) continue;
+                Item(choice.Item);
+                if (choice.Rare && choice.Item.Id is { } id && Tally.Drops.GetValueOrDefault(id) <= 2)
+                    Log.Add(new SimLogEntry(Tally.Hours, "drop", id, $"Rare drop (kill {Tally.Kills:N0})"));
+                break;
             }
-        if (d.TryGetProperty("FixedCurrencies", out var fc))
-            foreach (var x in fc.EnumerateArray())
-                if (ActionCtx.Str(x, "Currency") is { } id) CombatTally.Add(Tally.ExpectedDrops, id, Mean(x) * currencyX);
+        }
+        foreach (var stack in _loot.Currencies)
+        {
+            if (stack.Id is not { } id) continue;
+            long q = Inclusive(stack.Min, stack.Max);
+            if (Roll(_currencyDoubling)) q *= 2;
+            CombatTally.Add(Tally.Drops, id, q);
+            CombatTally.Count(Tally.DropEvents, id);
+        }
     }
 
     // ---------------------------------------------------------------- turns
@@ -1113,7 +1130,7 @@ public sealed class CombatEngine
         if (f.IsPlayer)
         {
             Tally.PlayerTurns++;
-            Tally.PlayerAttackUse[a.Id] = Tally.PlayerAttackUse.GetValueOrDefault(a.Id) + 1;
+            CombatTally.Count(Tally.PlayerAttackUse, a.Id);
             if (_imbuementRunes.Count > 0 && !_imbuementGone)
             {
                 _trace?.Runes(Tally, _imbuementRunes);
@@ -1130,7 +1147,7 @@ public sealed class CombatEngine
         else
         {
             Tally.EnemyTurns++;
-            Tally.EnemyAttackUse[a.Id] = Tally.EnemyAttackUse.GetValueOrDefault(a.Id) + 1;
+            CombatTally.Count(Tally.EnemyAttackUse, a.Id);
         }
         foreach (var prayer in _prayers)
         {
@@ -1344,7 +1361,7 @@ public sealed class CombatEngine
 
     private void TurnEnded(Fighter f, Turn _)
     {
-        foreach (var e in f.TurnEndedSubs.ToArray()) EffectTurnEnded(e);
+        foreach (var e in f.TurnEndedSubs.Snapshot) EffectTurnEnded(e);
         if (f.IsPlayer) Consume("CharacterTurnEnded");
     }
 
@@ -1430,9 +1447,9 @@ public sealed class CombatEngine
 
     private void Attacked(Fighter f, bool hit, int attacks, int hits, int health)
     {
-        foreach (var a in f.Triggers.ToArray())
+        foreach (var a in f.Triggers)
             if (a.Trigger.Kind == TriggerKind.OnAttack && a.Trigger.Matches(hit, attacks, hits)) Activate(f, a);
-        foreach (var e in f.AttackedSubs.ToArray()) EffectAttacked(e, hit);
+        foreach (var e in f.AttackedSubs.Snapshot) EffectAttacked(e, hit);
         if (f.IsPlayer && hit && health > 0)
         {
             foreach (var (skill, per, pct) in _xp) AddXp(skill, per * (1 + pct) * health);
@@ -1447,14 +1464,14 @@ public sealed class CombatEngine
 
     private void Defended(Fighter d, bool hit, int attacks, int hits)
     {
-        foreach (var a in d.Triggers.ToArray())
+        foreach (var a in d.Triggers)
             if (a.Trigger.Kind == TriggerKind.WhenAttacked && a.Trigger.Matches(hit, attacks, hits)) Activate(d, a);
-        foreach (var e in d.DefendedSubs.ToArray()) EffectDefended(e);
+        foreach (var e in d.DefendedSubs.Snapshot) EffectDefended(e);
     }
 
     private void FireTriggers(Fighter f, TriggerKind kind)
     {
-        foreach (var a in f.Triggers.ToArray()) if (a.Trigger.Kind == kind) Activate(f, a);
+        foreach (var a in f.Triggers) if (a.Trigger.Kind == kind) Activate(f, a);
     }
 
     /// <summary>ActiveCombatEffectModifier.TriggerActivatedHandler.</summary>
@@ -1478,7 +1495,7 @@ public sealed class CombatEngine
         var def = c.Def;
         if ((!def.IsPositive && target.Ward > 0) || (source.HasTarget && source.Other == target && (source.IsPlayer ? Imm(_s.ImmuneE) : Imm(_s.ImmuneP))))
             return;
-        var existing = target.Effects.Find(x => x.Def == def);
+        var existing = target.Effects.Find(def);
         if (existing is not null)
         {
             if (!Roll(EffectStat(target, "AvoidanceChance", def.Id))) Reapply(existing, c);
@@ -1487,7 +1504,7 @@ public sealed class CombatEngine
         if (Roll(EffectStat(target, "AvoidanceChance", def.Id))) return;
         var e = new Effect(def, target, source);
         if (!_effectOrder.Contains(target)) _effectOrder.Add(target);
-        Tally.Applied[e.Key] = Tally.Applied.GetValueOrDefault(e.Key) + 1;
+        CombatTally.Count(Tally.Applied, e.Key);
         // ConfiguredStunEffect.ReapplyEffect returns false. Sleep shares the effect kind but has a different ID.
         if (source.IsPlayer && !target.IsPlayer && def.Id == "MelvorBase:Stun") Tally.EnemyStuns++;
         OnApplied(e, c);
@@ -1521,49 +1538,47 @@ public sealed class CombatEngine
                 e.TurnsLeft = c.TurnsOrDefault;
                 e.AppliedDuringTurn = t.Current.IsExecuting;
                 SetMods(e, 1);
-                Sub(t.TurnEndedSubs, e); Sub(t.FightEndedSubs, e);
+                t.TurnEndedSubs.Add(e); t.FightEndedSubs.Add(e);
                 Stun(t, d, e.TurnsLeft);
                 break;
             case EffectKind.TurnCounting:
                 e.TurnsLeft = c.TurnsOrDefault;
                 e.AppliedDuringTurn = t.Current.IsExecuting;
                 SetMods(e, 1);
-                Sub(t.TurnEndedSubs, e); Sub(t.FightEndedSubs, e);
+                t.TurnEndedSubs.Add(e); t.FightEndedSubs.Add(e);
                 break;
             case EffectKind.Stacking:
                 e.Stacks = Math.Min(c.StacksOrDefault, d.MaxStacks);
-                Sub(t.FightEndedSubs, e);
+                t.FightEndedSubs.Add(e);
                 SetMods(e, e.Stacks);
                 break;
             case EffectKind.EndOfTurnDamage:
                 e.DamageType = e.Source.DamageType;
-                Sub(t.TurnEndedSubs, e); Sub(t.FightEndedSubs, e);
+                t.TurnEndedSubs.Add(e); t.FightEndedSubs.Add(e);
                 break;
             case EffectKind.EndOfTurnHealing:
-                Sub(t.TurnEndedSubs, e); Sub(t.FightEndedSubs, e);
+                t.TurnEndedSubs.Add(e); t.FightEndedSubs.Add(e);
                 break;
             case EffectKind.RandomMagnitude:
                 e.TurnsLeft = c.TurnsOrDefault;
                 e.Stacks = Inclusive(c.MinStacks ?? d.DefaultMinStacks, c.MaxStacks ?? d.DefaultMaxStacks);
                 e.AppliedDuringTurn = t.Current.IsExecuting;
                 SetMods(e, e.Stacks);
-                Sub(t.TurnEndedSubs, e); Sub(t.FightEndedSubs, e);
+                t.TurnEndedSubs.Add(e); t.FightEndedSubs.Add(e);
                 break;
             case EffectKind.AttackCharging:
                 e.Stacks = Math.Min(c.StacksOrDefault, d.StacksRequired);
-                Sub(t.FightEndedSubs, e); Sub(t.AttackedSubs, e);
+                t.FightEndedSubs.Add(e); t.AttackedSubs.Add(e);
                 if (e.Stacks >= d.StacksRequired) { SetMods(e, 1); e.AppliedDuringTurn = t.IsAttacking; }
                 break;
             case EffectKind.AttackCounting:
                 e.AttacksLeft = c.Attacks ?? d.DefaultAttacks;
                 e.AppliedDuringTurn = t.Other.IsAttacking && t.HasTarget;
                 SetMods(e, 1);
-                Sub(t.DefendedSubs, e); Sub(t.FightEndedSubs, e);
+                t.DefendedSubs.Add(e); t.FightEndedSubs.Add(e);
                 break;
         }
     }
-
-    private static void Sub(List<Effect> list, Effect e) => list.Add(e);
 
     private void Reapply(Effect e, ConfiguredEffect c)
     {
@@ -1606,7 +1621,7 @@ public sealed class CombatEngine
 
     private void ClearEffects(Fighter f)
     {
-        foreach (var e in f.Effects.ToArray()) OnRemoval(e);
+        foreach (var e in f.Effects.Snapshot) OnRemoval(e);
         f.Effects.Clear();
     }
 
