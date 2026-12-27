@@ -670,6 +670,7 @@ public sealed class CombatEngine
         var trace = _trace = new();
         try { ReplayUntil(maxTicks, maxEvents, cancel, kills, stopOnDeath: false); }
         finally { _trace = null; }
+        trace.Ticks = Tick;
         if (_prayerActivationCost > 0) trace.Keep(PrayerRules.Points, Tally.PrayerPoints, _prayerActivationCost);
         foreach (var c in _consumables)
         {

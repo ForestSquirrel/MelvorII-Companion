@@ -203,6 +203,15 @@ public partial class WorldViewTests
             var check = Assert.IsType<WorldCombatStockDto>(plan.CombatStock);
             var ammo = Assert.Single(check.Items);
             Assert.Equal(50, check.Kills);
+            var time = Assert.IsType<CombatTiming>(plan.CombatTiming);
+            Assert.Equal(check.Kills, time.Kills);
+            Assert.Equal(check.Chance, time.Chance);
+            Assert.Equal(check.Samples, time.Samples);
+            Assert.Equal(check.Enemy, time.Enemy);
+            Assert.InRange(plan.Stretches.Last().To - plan.Stretches.Last().From - time.EstimateHours, 0,
+                1 / Calc.CombatEngine.TicksPerHour);
+            Assert.True(time.SuppliedByLuck <= check.Covered && time.SuppliedByLuck <= time.ByLuck);
+            Assert.Null(w.Track().CombatTiming);
             Assert.True(ammo.Ready > ammo.WithRefills && ammo.WithRefills > 51);
             if (!shopping)
             {
@@ -230,6 +239,9 @@ public partial class WorldViewTests
                 Assert.Equal(4, full.ReservedBank![ListArrow]);
                 Assert.Equal(247, Assert.Single(full.CombatStock!.Items).Available);
                 Assert.Equal(50, full.CombatStock.Kills);
+                Assert.Equal(time.MedianHours, full.CombatTiming!.MedianHours);
+                Assert.Equal(time.AtLuckHours, full.CombatTiming.AtLuckHours);
+                Assert.Equal(full.CombatTiming.ByLuck, full.CombatTiming.SuppliedByLuck);
                 Assert.Equal(plan.BestHours!.Value - prep.Sum(s => s.To - s.From), full.PlanHours!.Value, 7);
 
                 Load(2, 4, 20);
@@ -237,11 +249,14 @@ public partial class WorldViewTests
                 Assert.Equal(10, low.KillsDone);
                 Assert.Null(low.Shopping);
                 Assert.Null(low.CombatStock);
+                Assert.Null(low.CombatTiming);
                 Assert.True(low.PlanHours > full.PlanHours);
                 Assert.NotEqual(full.Next, low.Next);
                 Load(3, 200, 20);
                 var back = GroupReport(w, 3);
                 Assert.Equal(40, back.CombatStock!.Kills);
+                Assert.Equal(40, back.CombatTiming!.Kills);
+                Assert.True(back.CombatTiming.AtLuckHours < time.AtLuckHours);
                 Assert.True(back.PlanHours < full.PlanHours);
                 return;
             }
@@ -271,6 +286,8 @@ public partial class WorldViewTests
             Assert.Null(stocked.Shopping);
             Assert.Equal("run", stocked.CombatStep!.Kind);
             Assert.Equal(40, stocked.CombatStock!.Kills);
+            Assert.Equal(40, stocked.CombatTiming!.Kills);
+            Assert.True(stocked.CombatTiming.AtLuckHours < time.AtLuckHours);
             var ready = Assert.Single(stocked.CombatStock.Items);
             Assert.Null(ready.PlanStart);
             Assert.Equal(247, ready.Available);

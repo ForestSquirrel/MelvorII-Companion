@@ -214,5 +214,77 @@ public partial class CombatDropTests
         Assert.Equal(full.Tally.Used[arrow], supply.For(arrow).Gross);
         Assert.Equal(full.Tally.PlayerAttacks, supply.For(arrow).Gross);
         Assert.Equal(full.Tick, full.Tally.Ticks);
+        Assert.Equal(full.Tick, supply.Ticks);
+    }
+
+    [Fact]
+    public void Kill_times_count_finishing_on_time_and_paying_for_that_same_path_including_ties()
+    {
+        var trials = new CombatSupplyTrace[100];
+        for (int i = 0; i < trials.Length; i++)
+        {
+            // 85 finish within 85 ticks and 85 have enough arrows,
+            // but 15 of the fastest paths require a manual reload.
+            var t = trials[i] = new() { Ticks = i + 1 };
+            t.Check(new CombatTally { Drops = { ["ammo"] = 20, ["rune"] = 20 } }, "ammo", i < 15 ? 2 : 1);
+            t.Check(new CombatTally { Drops = { ["rune"] = 20 } }, "rune", 4);
+        }
+        var have = new Dictionary<string, long> { ["ammo"] = 1, ["rune"] = 1 };
+        var times = CombatTiming.Summarize("Enemy", 10, 50, trials, .84, have, "ammo");
+        Assert.Equal(100, times.Samples);
+        Assert.Equal(51 / CombatEngine.TicksPerHour, times.MedianHours);
+        Assert.Equal(85 / CombatEngine.TicksPerHour, times.AtLuckHours);
+        Assert.Equal(50, times.ByEstimate);
+        Assert.Equal(35, times.SuppliedByEstimate);
+        Assert.Equal(85, times.ByLuck);
+        Assert.Equal(70, times.SuppliedByLuck);
+        foreach (var t in trials) t.Ticks = Math.Min(85, t.Ticks);
+        var tied = CombatTiming.Summarize("Enemy", 10, 85, trials, .84, have, "ammo");
+        Assert.Equal(times.AtLuckHours, tied.AtLuckHours);
+        Assert.Equal(100, tied.ByLuck);
+        Assert.Equal(85, tied.SuppliedByLuck);
+        Assert.Equal(tied.ByEstimate, tied.ByLuck);
+        Assert.Equal(tied.SuppliedByEstimate, tied.SuppliedByLuck);
+    }
+
+    [GameDataFact]
+    public void Kill_times_match_independent_engine_runs_and_share_the_stock_trials()
+    {
+        var rates = new KillRates(SlimeBow());
+        var world = Start((IronAmmo, 95)) with { CurrentHitpoints = 990 };
+        var run = EventLoop.Run(world, rates, ShotKey, KillGoal(Red, 50), new RunnablePolicy());
+        var fight = Assert.Single(run.Merged());
+        var time = Assert.IsType<CombatTiming>(CombatTiming.Measure(990, fight, Luck.Default));
+        var stock = Assert.IsType<CombatStock>(CombatStock.Measure(990, fight, Luck.Default));
+        Assert.Equal(stock.Samples, time.Samples);
+        Assert.Equal(stock.Kills, time.Kills);
+        Assert.Equal(stock.Chance, time.Chance);
+        Assert.Equal(50, time.Kills);
+        Assert.InRange(fight.Hours - time.EstimateHours, 0, 1 / CombatEngine.TicksPerHour);
+        var seeds = new Random(2389);
+        var raw = Enumerable.Range(0, time.Samples).Select(_ =>
+        {
+            var engine = new CombatEngine(fight.CombatSetup!, seeds.Next(), 990);
+            engine.Run(e => e.Tally.Kills == 50, (long)(CombatEngine.TicksPerHour * 2));
+            Assert.Equal(50, engine.Tally.Kills);
+            return (engine.Tally.Hours, Paid: engine.Tally.Used[IronAmmo] <= 95);
+        }).ToList();
+        Assert.Equal(stock.Covered, raw.Count(r => r.Paid));
+        Assert.Equal(raw.Count(r => r.Hours <= fight.Hours), time.ByEstimate);
+        Assert.Equal(raw.Count(r => r.Paid && r.Hours <= fight.Hours), time.SuppliedByEstimate);
+        Assert.Equal(raw.Count(r => r.Hours <= time.AtLuckHours), time.ByLuck);
+        Assert.Equal(raw.Count(r => r.Paid && r.Hours <= time.AtLuckHours), time.SuppliedByLuck);
+        Assert.True(time.ByLuck >= time.Chance * time.Samples);
+        Assert.True(time.SuppliedByLuck < time.ByLuck);
+        var free = Assert.IsType<CombatTiming>(CombatTiming.Measure(990, fight with { OpeningSupplies = null }, LuckLevel.VerySafe));
+        Assert.Null(free.SuppliedByLuck);
+        Assert.Null(free.SuppliedByEstimate);
+        Assert.Equal(time.MedianHours, free.MedianHours);
+        Assert.True(time.AtLuckHours < free.AtLuckHours);
+        Assert.Null(CombatTiming.Measure(0, fight, Luck.Default));
+        Assert.Null(CombatTiming.Measure(990, fight with { CountKills = false }, Luck.Default));
+        Assert.Null(CombatTiming.Measure(990, fight with { Actions = 3.5 }, Luck.Default));
+        Assert.Null(CombatTiming.Measure(990, fight with { FightProgress = null }, Luck.Default));
+        Assert.Throws<OperationCanceledException>(() => CombatTiming.Measure(990, fight, Luck.Default, new(true)));
     }
 }

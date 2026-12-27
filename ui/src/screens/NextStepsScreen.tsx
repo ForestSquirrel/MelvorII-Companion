@@ -9,7 +9,7 @@ import { ActionInputs, ItemInputs, ProductionDetails, ProductionNote, TechniqueI
 import { AssignmentProgress, MasterPicker, SlayerInputs, SlayerOutlook, SlayerRates, slayerTitle } from "./NextStepsSlayer";
 import { iconUrl } from "../api/icons";
 import type { EnemySummary, JobStatus, PlanLoadout, PlanQuantity, SlayerMeasure, WorldAlt, WorldFight,
-  WorldCombatGoal, WorldCombatMeasure, WorldCombatRisk, WorldCombatStock, WorldFarmChoice, WorldGoalSources, WorldFightRisk, WorldGuildTask, WorldLoot, WorldPairGoal, WorldPlanRequest, WorldPlanResult, WorldRefGoal, WorldResponse, WorldSequenceGoal, WorldSkillTask, WorldTrack } from "../api/types";
+  WorldCombatGoal, WorldCombatMeasure, WorldCombatRisk, WorldCombatStock, WorldCombatTiming, WorldFarmChoice, WorldGoalSources, WorldFightRisk, WorldGuildTask, WorldLoot, WorldPairGoal, WorldPlanRequest, WorldPlanResult, WorldRefGoal, WorldResponse, WorldSequenceGoal, WorldSkillTask, WorldTrack } from "../api/types";
 import { BusyBar } from "../components/BusyBar";
 import type { PlanItemLists } from "../data/planLists";
 import { newGoalId } from "../data/planStore";
@@ -40,8 +40,8 @@ const BUSY = [
 ] as const;
 
 const hrs = (h?: number) => (h === undefined || !Number.isFinite(h) ? "—" : h <= 0 ? "0" : h < 1 / 60 ? `${Math.max(1, Math.round(h * 3600))} s` : formatHours(h));
-// Several points may be only a few studies apart, even hours into the plan.
-function elapsedStudyTime(hours: number) {
+// Show seconds for estimates that can be just a few ticks apart.
+function elapsedClock(hours: number) {
   const seconds = Math.round(hours * 3600);
   const two = (n: number) => String(n).padStart(2, "0");
   return `${Math.floor(seconds / 3600)}:${two(Math.floor(seconds / 60) % 60)}:${two(seconds % 60)}`;
@@ -313,12 +313,13 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
   const searchGear = searchLoot || laterFights || searchTraining || mode === "slayer" || mode === "kills" || mode === "task"
     || (mode === "advance" && goals?.some((g) => skills.value?.some((s) => s.key === g.skill && s.combat)))
     || (mode === "skilltask" && skillTask?.combat && !skillTask.combatItem && !skillTask.equipItem);
-  const supplyChance = !free && (
+  const killChance = (
     (mode === "kills" && !extra && primary.measure === "kills") ||
     (mode === "task" && !extra && task?.measure === "kills" && !task.dungeon) ||
     (canList && then.some(g => g.mode === "kills" && g.measure === "kills")));
   const luckLabel = timedBoss ? "Boss kill chance" : mode === "skilltask" && skillGroup === "pets" ? "Pet chance"
-    : supplyChance ? (canList && then.length ? "Time and supply targets" : "Supply coverage") : "Times quoted";
+    : killChance && canList && then.length ? (free ? "Times quoted" : "Time and supply targets")
+    : killChance ? (free ? "Fight time" : "Fight time and supplies") : "Times quoted";
   const showSupplies = chooseSources && !free && !!(offerLoot || training || searchGear);
   const usesSupplies = (kind: typeof mode, key?: string) => kind !== "note" && kind !== "sell" && (combatSuppliers
     || kind === "kills" || kind === "drops" || (kind === "goal" && !!key && !!combatSkill(key)));
@@ -469,7 +470,7 @@ export function NextStepsScreen({ hostConnected, saveReadAt, initialTask, initia
           Next steps <span className="tab-count">beta</span>
         </h1>
         <p className="screen-subtitle">What to do now, and why, from your save — followed save by save.</p>
-        {!nodeTask && (!savedSetup || skillTask?.pet) && (timedBoss || supplyChance || mode === "goal" || mode === "item" || ((mode === "note" || mode === "sell") && !manualOnly) || mode === "skilltask" || (skilling && !free && (fight || activityGoal)) || mode === "slayer" || hasDrops) && (
+        {!nodeTask && (!savedSetup || skillTask?.pet) && (timedBoss || killChance || mode === "goal" || mode === "item" || ((mode === "note" || mode === "sell") && !manualOnly) || mode === "skilltask" || (skilling && !free && (fight || activityGoal)) || mode === "slayer" || hasDrops) && (
           <label className="field field--inline" data-help="next.luck">
             <span className="field-label">{luckLabel}</span>
             <Select value={luck} onChange={(v) => setLuck(v as typeof luck)} aria-label="Luck level">
@@ -999,6 +1000,42 @@ function HealthReplay({ risk, following }: { risk: WorldCombatRisk; following?: 
   );
 }
 
+function FightTime({ time }: { time: WorldCombatTiming }) {
+  const duration = (hours: number) => hours < 1 / 60 ? `${Number((hours * 3600).toFixed(1))} s` : elapsedClock(hours);
+  const target = chance(time.chance);
+  const paid = time.suppliedByLuck != null;
+  const rows = [
+    { label: "Plan estimate", hours: time.estimateHours, done: time.byEstimate, supplied: time.suppliedByEstimate },
+    { label: `${target} target`, hours: time.atLuckHours, done: time.byLuck, supplied: time.suppliedByLuck },
+  ];
+  return (
+    <details className="next-reference" data-help="next.combatTiming">
+      <summary>
+        Fight time · {time.enemy} · {time.kills.toLocaleString()} {time.kills === 1 ? "kill" : "kills"}
+        <span>Median {duration(time.medianHours)} · {target} target {duration(time.atLuckHours)}</span>
+      </summary>
+      <table className="planner-table" aria-label="Kill time replays">
+        <thead><tr>
+          <th scope="col">Fight only</th><th scope="col" className="num">Time</th>
+          <th scope="col" className="num">Finished</th>
+          {paid && <th scope="col" className="num">Finished on starting supplies</th>}
+        </tr></thead>
+        <tbody>
+          {rows.map(r => <tr key={r.label}>
+            <th scope="row">{r.label}</th><td className="num">{duration(r.hours)}</td>
+            <td className="num">{r.done} of {time.samples}</td>
+            {paid && <td className="num">{r.supplied} of {time.samples}</td>}
+          </tr>)}
+        </tbody>
+      </table>
+      <p className="planner-hint">
+        Times start when combat begins and assume immediate restarts with gear intact.
+        {paid && " The last column also requires enough supplies for the whole fight without manual reloads."}
+      </p>
+    </details>
+  );
+}
+
 function CombatSupplies({ stock, onItems }: { stock: WorldCombatStock; onItems: (targets: PlanQuantity[]) => void }) {
   const short = stock.covered < stock.chance * stock.samples;
   const count = stock.kills == null ? "planned duration" : `${stock.kills.toLocaleString()} ${stock.kills === 1 ? "kill" : "kills"}`;
@@ -1176,7 +1213,7 @@ function PlanView({ request, result, since, saved, onItems, enemies }: {
   const passiveXp = result.production?.passiveXp;
   const firstChance = result.stretches.find((s) => s.production?.observationChance)?.production?.observationChance;
   const studyTarget = skillTask?.observationTask && result.confidence?.chances[0];
-  const elapsed = study ? elapsedStudyTime : hrs;
+  const elapsed = study ? elapsedClock : hrs;
   const directLoot = result.mode === "drops" || !!skillTask?.combatItem;
   const loot = directLoot || result.stretches.some((s) => s.loot);
   const outlook = result.lootForecast;
@@ -1388,6 +1425,7 @@ function PlanView({ request, result, since, saved, onItems, enemies }: {
             {!risk && !slayer?.risk && " Death stops combat. The estimate assumes immediate restarts with gear intact."}
           </p>
         )}
+        {result.combatTiming && <FightTime time={result.combatTiming} />}
         {result.combatStock && <CombatSupplies stock={result.combatStock} onItems={onItems} />}
         {lootSpent > 0 && (
           <p data-help="next.quantity">
@@ -1413,7 +1451,7 @@ function PlanView({ request, result, since, saved, onItems, enemies }: {
                   : studyTarget && result.next.untilHours === result.bestHours
                   ? `Until ${result.next.until} · ${chance(studyTarget.chance)} chance by ${hrs(studyTarget.hours)}`
                   : study && result.stretches[0]?.production
-                  ? `${formatNumber(result.stretches[0].production.actions)} ${result.stretches[0].production.actions === 1 ? "study" : "studies"} · ${elapsedStudyTime(result.next.untilHours)}, until ${result.next.until}`
+                  ? `${formatNumber(result.stretches[0].production.actions)} ${result.stretches[0].production.actions === 1 ? "study" : "studies"} · ${elapsedClock(result.next.untilHours)}, until ${result.next.until}`
                   : journal ? `Until ${result.next.until} · ${hrs(result.next.untilHours)} in this example`
                   : `${responses.length ? "up to" : combat || loot || training ? "about" : "for"} ${hrs(result.next.untilHours)}, until ${result.next.until}`}
               </div>
@@ -1938,6 +1976,7 @@ function TrackCard({ refresh, onItems }: { refresh?: WorldPlanResult; onItems: (
           <div className="next-do-sub">About {hrs(step.untilHours)}, until {step.until}</div>
         )}
         {!complete && track.combatRisk && <HealthReplay risk={track.combatRisk} following />}
+        {!complete && track.combatTiming && <FightTime time={track.combatTiming} />}
         {!complete && track.combatStock && <CombatSupplies stock={track.combatStock} onItems={onItems} />}
         {!complete && track.combatLoot && (
           <>

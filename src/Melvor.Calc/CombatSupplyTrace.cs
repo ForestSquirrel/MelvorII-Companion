@@ -9,6 +9,7 @@ internal sealed class CombatSupplyTrace
     internal readonly record struct Need(long Gross, long Net, int Reserve = 0, bool Equip = false);
     private readonly Dictionary<string, Need> _peak = new(StringComparer.Ordinal);
 
+    internal long Ticks { get; set; }
     internal Need For(string id) => _peak.GetValueOrDefault(id);
 
     internal void Runes(CombatTally tally, List<CombatCost> runes)

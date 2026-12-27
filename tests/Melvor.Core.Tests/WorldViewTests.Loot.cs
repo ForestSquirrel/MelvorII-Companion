@@ -215,6 +215,10 @@ public partial class WorldViewTests
             Assert.Equal(50, check.Kills);
             Assert.Equal(0, check.Covered);
             Assert.True(check.CoveredWithRefills > 0);
+            var time = Assert.IsType<CombatTiming>(plan.CombatTiming);
+            Assert.Equal(time, w.Track().CombatTiming);
+            Assert.Equal(0, time.SuppliedByLuck);
+            Assert.True(time.ByLuck >= time.Samples * check.Chance);
             var ammo = Assert.Single(check.Items);
             Assert.Equal(arrow, ammo.Item.Id);
             Assert.True(ammo.Equip);
@@ -239,6 +243,9 @@ public partial class WorldViewTests
             var free = Wait(w, w.Start(request with { FreeInputs = true }));
             Assert.Null(free.CombatStock);
             Assert.Null(w.Track().CombatStock);
+            Assert.Equal(time.MedianHours, free.CombatTiming!.MedianHours);
+            Assert.Null(free.CombatTiming.SuppliedByLuck);
+            Assert.Equal(free.CombatTiming, w.Track().CombatTiming);
             Assert.NotNull(free.CombatRisk);
         }
         finally { File.Delete(path); }

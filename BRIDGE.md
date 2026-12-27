@@ -1309,6 +1309,25 @@ time and the chance of finishing a loot goal stay separate.
   supplies**. Each adds the shortfall to the quantity already owned, including
   protected copies. Prayer Points stay a separate wallet requirement.
 
+`combatTiming` gives finish times for the first fight of a fixed,
+non-dungeon kill goal. Following provides it when the current step is
+the fight. The estimate starts at combat, excluding the time to make
+or order supplies. It uses saved HP and assumes immediate restarts with
+gear intact. A partial kill, a different measure or incomplete trials
+omit this estimate. It is separate from route selection and `bestHours`.
+
+- `estimateHours` is the timeline duration through its last full tick.
+  `medianHours` and `atLuckHours` come from the finish times of all
+  `samples` trials for the stated `enemy` and `kills`. For probability
+  `p` (0.5 or the chosen `chance`), use one-based rank
+  `min(samples, ceil((samples + 1) * p))`.
+- `byEstimate` and `byLuck` count trials finishing by those two deadlines,
+  including ties. Where paid inputs apply, `suppliedByEstimate` and
+  `suppliedByLuck` count trials that also had enough starting stock for
+  all costs and bonuses. These use the same `combatStock` replays,
+  including its rule for manually reloading ammo. Both counts are out
+  of all `samples`. With free inputs only the time counts apply.
+
 For an unrestricted kill, damage or evade goal, `GET /api/world/track` reports
 `combat: {measure, target, done}`. Progress uses the change since the first save, including
 offline combat and partial fights. Kills retain `targetKills` and `killsDone` for older clients.

@@ -197,7 +197,7 @@ public sealed record WorldPlanResultDto(string Mode, string? Skill, string? Skil
     IReadOnlyDictionary<string, WorldItemSourceDto>? Sources = null, IReadOnlyList<PlanShoppingDto>? Shopping = null,
     WorldMergeDto? Merge = null, IReadOnlyList<WorldPassiveDto>? Passive = null,
     IReadOnlyList<PlanQuantityDto>? StockTargets = null, CombatRisk? CombatRisk = null, WorldCombatStockDto? CombatStock = null,
-    WorldLevelChoiceDto? LevelChoice = null, WorldGoldDto? Gold = null);
+    WorldLevelChoiceDto? LevelChoice = null, WorldGoldDto? Gold = null, CombatTiming? CombatTiming = null);
 
 /// <summary>A finding of a save against the tracked plan (see <see cref="InterruptKind"/>).</summary>
 public sealed record WorldInterruptDto(string Kind, double Hours, string What, double? Predicted, double? Observed);
@@ -237,6 +237,7 @@ public sealed record WorldTrackDto(bool Tracking, string? Skill, string? SkillNa
     public WorldLootDto? CombatLoot { get; init; }
     public CombatRisk? CombatRisk { get; init; }
     public WorldCombatStockDto? CombatStock { get; init; }
+    public CombatTiming? CombatTiming { get; init; }
     public WorldSlayerStatusDto? Slayer { get; init; }
     public WorldProductionDto? Production { get; init; }
 }
@@ -1015,7 +1016,8 @@ internal sealed partial class WorldView
     private WorldPlanResultDto WithCombatRisk(WorldPlanResultDto plan, WorldSnapshot world, LuckLevel luck, CancellationToken cancel)
     {
         if (plan.Stretches.FirstOrDefault(s => s.Encounter is not null)?.Encounter is not { } first) return plan;
-        var risk = plan.Slayer?.MoreSteps == true || plan.LootForecast is { Samples: 0 } ? null
+        bool incomplete = plan.Slayer?.MoreSteps == true || plan.LootForecast is { Samples: 0 };
+        var risk = incomplete ? null
             : CombatRisk.Measure(world.CurrentHitpoints, plan.Stretches.Select(s => s.Encounter).OfType<WorldStretch>(), cancel);
         int index = 0;
         WorldStretchDto Finish(WorldStretchDto s)
@@ -1033,6 +1035,7 @@ internal sealed partial class WorldView
         {
             CombatRisk = risk, Stretches = [.. plan.Stretches.Select(Finish)],
             CombatStock = plan.LootForecast is { Samples: 0 } || plan.Slayer is { Samples: 0 } ? null : StockForFight(world, first, luck, cancel),
+            CombatTiming = incomplete ? null : CombatTiming.Measure(world.CurrentHitpoints, first, luck, cancel),
             LootForecast = risk is not null && plan.LootForecast is { } loot ? loot with { DeathChance = risk.DeathChance } : plan.LootForecast,
         };
     }
@@ -1531,6 +1534,8 @@ internal sealed partial class WorldView
             CombatLoot = showLoot && step?.Kind == "run" ? Loot(first!) : null,
             CombatRisk = step?.Kind == "run" ? risk : null,
             CombatStock = step?.Kind == "run" ? stock : null,
+            CombatTiming = step?.Kind == "run" && first?.EnemyId is not null
+                ? CombatTiming.Measure(world.CurrentHitpoints, first, t.Tracker.SelectedLuck, cancel) : null,
         };
     }
 

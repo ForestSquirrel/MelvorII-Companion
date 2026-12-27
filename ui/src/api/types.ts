@@ -2458,6 +2458,22 @@ export interface WorldCombatRisk {
   lossChance?: number;
 }
 
+/** The first uninterrupted stretch of a fixed kill goal, from starting combat through the last kill. */
+export interface WorldCombatTiming {
+  enemy: string;
+  kills: number;
+  samples: number;
+  chance: number;
+  estimateHours: number;
+  medianHours: number;
+  atLuckHours: number;
+  byEstimate: number;
+  byLuck: number;
+  /** Of all trials, those finishing by each deadline on the supplies at fight start. */
+  suppliedByEstimate?: number;
+  suppliedByLuck?: number;
+}
+
 /** Supplies checked together in tick replays of the opening fight. */
 export interface WorldCombatStock {
   enemy: string;
@@ -2612,6 +2628,7 @@ export interface WorldPlanResult {
   lootForecast?: { samples: number; reachedChance?: number; approximate: boolean; deathChance?: number };
   combatRisk?: WorldCombatRisk;
   combatStock?: WorldCombatStock;
+  combatTiming?: WorldCombatTiming;
   mode: WorldPlanRequest["mode"];
   skill?: string;
   skillName?: string;
@@ -2716,6 +2733,7 @@ export interface WorldTrack {
   combatLoot?: WorldLoot;
   combatRisk?: WorldCombatRisk;
   combatStock?: WorldCombatStock;
+  combatTiming?: WorldCombatTiming;
   slayer?: WorldSlayerStatus;
   targetDrops?: number;
   dropsDone?: number;

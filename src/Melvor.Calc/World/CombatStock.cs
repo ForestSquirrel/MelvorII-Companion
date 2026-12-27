@@ -73,7 +73,12 @@ public sealed record CombatStock(double Chance, int Samples, long? Kills, int Co
     }
 
     private static CombatStock? Measure(int? savedHp, CombatReplay replay, string? food,
-        IReadOnlyDictionary<string, long> stock, CombatWindow window, double hours, string? target, LuckLevel luck, CancellationToken cancel)
+        IReadOnlyDictionary<string, long> stock, CombatWindow window, double hours, string? target, LuckLevel luck, CancellationToken cancel) =>
+        Trials(savedHp, replay, food, window, hours, cancel) is { } trials
+            ? Estimate(trials, window.Kills, luck.Quantile(), stock, replay.Ammo, target) : null;
+
+    internal static CombatSupplyTrace[]? Trials(int? savedHp, CombatReplay replay, string? food,
+        CombatWindow window, double hours, CancellationToken cancel)
     {
         if (savedHp is not > 0 || replay.WithFood(food) is not { Supplies: null } setup || setup.Food?.Count is not null) return null;
         var last = Cache.GetOrCreateValue(setup);
@@ -83,7 +88,7 @@ public sealed record CombatStock(double Chance, int Samples, long? Kills, int Co
             var runs = Simulate(setup, savedHp.Value, window, replay.EventsPerHour * hours, cancel);
             last.Value = m = new(savedHp.Value, window, runs);
         }
-        return m.Trials is { } trials ? Estimate(trials, window.Kills, luck.Quantile(), stock, replay.Ammo, target) : null;
+        return m.Trials;
     }
 
     private static CombatSupplyTrace[]? Simulate(CombatSetupInput setup, int hp, CombatWindow window, double events, CancellationToken cancel)
@@ -112,19 +117,24 @@ public sealed record CombatStock(double Chance, int Samples, long? Kills, int Co
         return trials;
     }
 
+    // Include the next observation in the rank. Even for a single
+    // continuous cost, rank k out of n covers k / (n + 1) future draws.
+    internal static int Rank(int n, double chance) => Math.Min(n, (int)Math.Ceiling((n + 1) * chance));
+
+    internal static long Need(CombatSupplyTrace trial, string item, string? ammo, string? target) =>
+        item == ammo || item == target ? trial.For(item).Gross : trial.For(item).Net;
+
     internal static CombatStock? Estimate(CombatSupplyTrace[] trials, long? kills, double chance,
         IReadOnlyDictionary<string, long> stock, string? ammo, string? target)
     {
-        // Include the next observation in the rank. Even for a single
-        // continuous cost, rank k out of n covers k / (n + 1) future draws.
-        int n = trials.Length, wanted = Math.Min(n, (int)Math.Ceiling((n + 1) * chance));
+        int n = trials.Length, wanted = Rank(n, chance);
         var rows = new List<(string Id, long Have, long[] Need, long[] Sorted)>();
         long[]? refill = null;
         foreach (var (id, have) in stock.OrderBy(x => x.Key, StringComparer.Ordinal))
         {
             // Loot plans have already sampled the target to determine the length of this fight.
             // A second independent roll of that same drop cannot be used to fund the example.
-            var need = trials.Select(t => id == ammo || id == target ? t.For(id).Gross : t.For(id).Net).ToArray();
+            var need = trials.Select(t => Need(t, id, ammo, target)).ToArray();
             if (need.All(q => q == 0)) continue;
             rows.Add((id, have, need, need.Order().ToArray()));
             if (id == ammo && id != target) refill = trials.Select(t => t.For(id).Net).ToArray();
