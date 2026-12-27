@@ -1,4 +1,6 @@
+// SPDX-FileCopyrightText: 2026 ForestSquirrel
 // SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE in this directory for the terms and warranty disclaimer.
 namespace Melvor.Calc.World;
 
 /// <summary>Finish on the planned supplies without a death. Counts use all trials, including failures.</summary>

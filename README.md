@@ -8,10 +8,10 @@ game's own formulas (ported from the game code).
 
 MelvorII Companion uses two licenses. **Each source file has one license**, shown in its SPDX header.
 
-| Source | License |
-|---|---|
-| The world model engine in [`src/Melvor.Calc/World/`](src/Melvor.Calc/World/) and its subdirectories | [GNU AGPLv3 only](src/Melvor.Calc/World/LICENSE) (`AGPL-3.0-only`) |
-| All other project source, including the rest of `Melvor.Calc`, `Melvor.Core`, the host, desktop apps, CLI, UI, tests and tools | [MIT](LICENSE) |
+| Source | License | Copyright |
+|---|---|---|
+| The world model engine in [`src/Melvor.Calc/World/`](src/Melvor.Calc/World/) and its subdirectories | [GNU AGPLv3 only](src/Melvor.Calc/World/LICENSE) (`AGPL-3.0-only`) | © 2026 ForestSquirrel |
+| All other project source, including the rest of `Melvor.Calc`, `Melvor.Core`, the host, desktop apps, CLI, UI, tests and tools | [MIT](LICENSE) | © 2026 ForestSquirrel |
 
 We distribute the **combined application** under AGPLv3. You can reuse the MIT files separately
 under MIT. Read both licenses offline in **What's new → Licenses and source code**. For the

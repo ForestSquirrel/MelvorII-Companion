@@ -1,4 +1,6 @@
+// SPDX-FileCopyrightText: 2026 ForestSquirrel
 // SPDX-License-Identifier: AGPL-3.0-only
+// See LICENSE in this directory for the terms and warranty disclaimer.
 using System.Text.Json;
 using Melvor.Calc.Planning;
 using Melvor.Core.Data;
