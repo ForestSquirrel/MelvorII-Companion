@@ -100,7 +100,10 @@ public sealed class ScriptPolicy(string entity, IReadOnlyList<PlanSegment> segme
 /// lacks), during which the activity does not run.
 /// </summary>
 public sealed record WorldAction(string Id, string Label, double Hours, Func<WorldSnapshot, WorldSnapshot> Apply,
-    IReadOnlyDictionary<string, double>? ItemCosts = null);
+    IReadOnlyDictionary<string, double>? ItemCosts = null)
+{
+    internal GuildRoute? Guild { get; init; }
+}
 
 /// <summary>
 /// What the game does without the player (EVENT_WORLD_MODEL §4.9): keeps the activity it was given, and stops when that

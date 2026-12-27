@@ -299,7 +299,7 @@ export function ProductionDetails({ step, unit: taskUnit, technique }: { step: W
   const odds = step.observationChance ? ` · ${studyChance(step.observationChance)} per study` : "";
   const label = step.knowledge
     ? `${formatNumber(step.actions)} ${step.actions === 1 ? "study" : "studies"} · Knowledge ${formatNumber(Math.floor(step.knowledge.from))} → ${formatNumber(Math.floor(step.knowledge.to))}${odds}`
-    : `${step.main ? "Goal" : "Supplies"} · ${amount} ${unit}${step.actions === 1 ? "" : "s"}${credit}`;
+    : `${step.guildRank ?? (step.main ? "Goal" : "Supplies")} · ${amount} ${unit}${step.actions === 1 ? "" : "s"}${credit}`;
   const rolled = step.rolledItem;
   const expected = rolled ? step.products.filter((q) => q.item.id !== rolled.id) : step.products;
   const ready = step.requiredIngredients;

@@ -25,7 +25,7 @@ public sealed record WorldHuntStepDto(double FromXp, double ToXp, int FromLevel,
 public sealed record WorldProductionStepDto(double Actions, bool Main, IReadOnlyList<PlanQuantityDto> Supplies,
     IReadOnlyList<PlanQuantityDto> Products, bool Conversion = false, ObjectRefDto? RolledItem = null, double? TaskProgress = null,
     IReadOnlyList<PlanQuantityDto>? TechniqueCredit = null, StudyKnowledge? Knowledge = null, double? ObservationChance = null,
-    WorldHuntStepDto? Hunt = null, IReadOnlyList<PlanQuantityDto>? RequiredIngredients = null);
+    WorldHuntStepDto? Hunt = null, IReadOnlyList<PlanQuantityDto>? RequiredIngredients = null, string? GuildRank = null);
 
 internal sealed partial class WorldView
 {
@@ -657,6 +657,8 @@ internal sealed partial class WorldView
                 (xp.RowIds is null || xp.RowIds.Contains(s.RowId!))
             : s.Skill == key && goal is WorldGoal.Actions { RowIds: { } rows } && rows.Contains(s.RowId!),
             planner.Quantities(s.Costs), planner.Quantities(s.Gives), RequiredIngredients: Ingredients(s),
+            GuildRank: s.SupplyItem is null && s.ForUpgrade is { } upgrade && upgrade.StartsWith("guild:", StringComparison.Ordinal)
+                ? lk.NameOf("MasteryGuildRank", upgrade["guild:".Length..]) : null,
             RolledItem: s.RolledItem is { } id ? lk.Ref("Item", id) : null, TaskProgress: s.TaskProgress, Knowledge: s.Knowledge, ObservationChance: s.ObservationChance,
             TechniqueCredit: s.TechniqueCredit is { Count: > 0 } earned
                 ? [.. earned.Select(kv => new PlanQuantityDto(lk.Ref("AgilityTechnique", kv.Key), kv.Value))] : null,

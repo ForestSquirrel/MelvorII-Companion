@@ -1704,6 +1704,24 @@ arrives, recipe level goals continue in whole actions. Other level
 training can show fractional actions at its measured rates.
 Following retains the order across saves and checks the updated stock.
 
+For a Mastery Guild rank offered on a skilling level plan, the time
+estimate used to compare offers does not add a separate detour.
+The route gathers the actual ingredients and works through the selected
+tasks in whole actions. Recipes need the full bill before preservation.
+XP, bank balances and task counters change along the way. A single batch
+can count for several tasks. Item gains count even if spent later.
+Cooking tasks count primary output and Fishing tasks count successful
+catches. Expected rates can give fractional progress between saves.
+Following reads the new counters and inventory from each save.
+
+A qualifying step sets `stretches[].production.guildRank` to the rank
+name. Ingredient suppliers have their usual materials display.
+Earning the rank adds a zero-duration `get` row labelled “Rank earned”
+at the same time as the last activity. Ending the plan earlier leaves
+the work unfinished. These rank orders have neither `equipChance` nor
+`detourHours`. Other goals can still compare optional Guild ranks
+using estimated supply times.
+
 When an initial upgrade is priced as a detour, `next.neededItems` lists the unmet
 costs. Each entry has an `item` reference and the full `quantity` to have
 in the bank, including any copies set aside for the plan. For missing gear the `get` instruction includes both getting

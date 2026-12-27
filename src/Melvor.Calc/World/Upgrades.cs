@@ -12,6 +12,10 @@ public sealed record Upgrade(string Id, string Name, IReadOnlyDictionary<string,
     /// <summary>Time studying or doing tasks, in addition to the time to get any missing inputs.</summary>
     public double WorkHours { get; init; }
 
+    // Level plans play the actual activities. WorkHours and Apply are
+    // still useful to estimate the benefit before trying the route.
+    internal GuildRoute? Guild { get; init; }
+
     /// <summary>What having it changes; null: one more shop purchase of <see cref="Id"/>.</summary>
     public Func<WorldSnapshot, WorldSnapshot>? Apply { get; init; }
 }

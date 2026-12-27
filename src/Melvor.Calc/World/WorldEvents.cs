@@ -116,6 +116,14 @@ public sealed record StockReached(string Item) : WorldEvent
     public override string Key => "stock|" + Item;
 }
 
+/// <summary>Last whole action for this group of Guild tasks.</summary>
+public sealed record GuildWorkDone(string RowId, string Rank) : WorldEvent
+{
+    public override EventKind Kind => EventKind.Decision;
+    public override int Order => 4;
+    public override string Key => "guild|" + RowId;
+}
+
 public sealed record InputAvailable(string Item) : WorldEvent
 {
     public override EventKind Kind => EventKind.Decision;

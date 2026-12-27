@@ -1,0 +1,333 @@
+using Melvor.Calc.Planning;
+using Melvor.Calc.World;
+using Melvor.Core.Data;
+using Melvor.Core.Progress;
+using Melvor.Core.Saves;
+using Xunit;
+
+namespace Melvor.Core.Tests;
+
+public class GuildRouteTests
+{
+    private const string Skill = "MelvorBase:Fletching", Smith = "Test:Smithing", Mine = "Test:Mining";
+    private const string Heads = "Test:Heads", Ore = "Test:Ore", Bolts = "Test:Bolts";
+    private const string First = "Test:First", Next = "Test:Next", Rank = "guild:" + Next;
+    private const string Count = Skill + "ItemGained|" + Bolts;
+    private static readonly Dictionary<string, double> Empty = [];
+    private static readonly WorldSnapshot Start = new()
+    {
+        Time = new DateTime(2026, 12, 24, 0, 0, 0, DateTimeKind.Utc),
+        Xp = WorldSnapshot.Empty<Flow>().Add(Skill, default).Add(Smith, default).Add(Mine, default),
+        Guild = WorldSnapshot.Empty<GuildRank>().Add(Skill, new GuildRank(new Interval(0, 0), First, First, 0, 0, 2)),
+    };
+    private static readonly LoopOptions Loop = new() { Suppliers = ["mine", "smith"], WholeActions = true };
+
+    // Four creations and six bolts count together. With two bolts per
+    // craft the two tasks take four actions. The last still needs three
+    // heads, although preservation cuts mean spending to two per action.
+    private sealed class Rates(bool freeAlternative = false) : IWorldRates
+    {
+        public string? SkillEntity(string key) => key switch { "fletch" => Skill, "mine" => Mine, "smith" => Smith, _ => null };
+        public string? SkillKey(string entity) => entity == Skill ? "fletch" : null;
+        public int TechniqueCap(string id) => 1;
+        private static PlanRow Make(WorldSnapshot w)
+        {
+            double actions = w.Xp[Skill].Value >= ExperienceTable.XpForLevel(2) ? 20 : 10;
+            return new("Test:Make", "Make bolts", true, 1, 10 * actions, actions,
+                new Dictionary<string, double> { [Bolts] = 2 * actions },
+                new Dictionary<string, double> { [Heads] = 2 * actions })
+            {
+                RecipeInputs = new Dictionary<string, double> { [Heads] = 3 },
+                Guild = new GuildEvents { Products = 1.5 * actions },
+            };
+        }
+        public IReadOnlyList<PlanRow> Rows(WorldSnapshot w, string key) => key switch
+        {
+            "mine" => [new(Ore, "Ore", true, 1, 50, 20, new Dictionary<string, double> { [Ore] = 20 }, Empty)],
+            "smith" => [new(Heads, "Heads", true, 1, 20, 10, new Dictionary<string, double> { [Heads] = 20 },
+                new Dictionary<string, double> { [Ore] = 10 })],
+            "fletch" =>
+            [
+                Make(w),
+                new("Test:Train", "Train", true, 1, w.Guild[Skill].RankMin == Next ? 200 : 100, 10,
+                    freeAlternative ? new Dictionary<string, double> { [Bolts] = 10 } : Empty, Empty),
+            ],
+            _ => [],
+        };
+    }
+
+    private static GameData Config()
+    {
+        var data = new GameData();
+        data.AddPackage("""
+          {"Namespace":"Test","EntityConfig":{"MelvorBase:Fletching":{
+            "MasteryGuildTasks":[{"Id":"Test:Create"},{"Id":"Test:Gain"}],
+            "MasteryGuildRanks":[{"Id":"Test:First"},{"Id":"Test:Next"}]}},
+           "Objects":{"MasteryGuildCategory":[{"Id":"Test","BasePoints":1}],
+            "MasteryGuildRank":[{"Id":"First","PointPercentRequired":0},{"Id":"Next","PointPercentRequired":1}],
+            "MasteryGuildTask":[
+              {"Id":"Create","Category":"Test:Test","Goal":{"Type":"MelvorBase:ArtisanCreateRecipe","Data":{"Recipe":"Test:Make","MaxProgress":4}}},
+              {"Id":"Gain","Category":"Test:Test","ConditionGoal":{"Type":"MelvorBase:ItemStatistic","Data":{
+                  "Statistic":"MelvorBase:FletchingItemGained","Item":"Test:Bolts","Value":6}}}]}}
+          """u8.ToArray());
+        return data;
+    }
+
+    private static WorldRun Play(WorldSnapshot start, double xp = 60, LoopOptions? options = null, double? price = 3)
+    {
+        using var data = Config();
+        var rates = new Rates();
+        var prices = new Dictionary<string, double?> { [Heads] = price };
+        var guild = new GuildUpgrades(data, rates, prices, schedule: true);
+        var order = Assert.Single(guild.Available(start, Skill));
+        var opts = new SearchOptions { Loop = options ?? Loop, UnitHours = prices };
+        var buy = opts.Buy(start, order, opts.OpeningPrice(start, order)!.Value);
+        return HorizonSearch.Evaluate(start, rates, guild, "fletch", new WorldGoal.Xp(Skill, xp),
+            new FastestPolicy(), [buy, new SearchStep.Run("Test:Train", null, "Train")], opts.Loop).Run;
+    }
+
+    [Fact]
+    public void The_rank_uses_real_suppliers_and_counts_shared_work_once()
+    {
+        var start = (Start with { Bank = Start.Bank.Add(Heads, new Flow(9)) }).ReserveStock(true,
+            new Dictionary<string, long> { [Heads] = 8 });
+        var r = Play(start);
+        Assert.True(r.Reached);
+        Assert.Equal(1.1, r.Hours, 9);
+        Assert.Equal([Ore, Heads, "Test:Make", "Test:Train"], r.Merged().Select(s => s.RowId));
+        Assert.All(r.Stretches.Take(3), s => Assert.Equal(Rank, s.ForUpgrade));
+        Assert.Null(r.Stretches[^1].ForUpgrade);
+        Assert.Equal(60, r.End.Xp[Skill].Value, 9);
+        Assert.Equal(10, r.End.Xp[Mine].Value, 9);
+        Assert.Equal(8, r.End.Xp[Smith].Value, 9);
+        Assert.Equal(8, r.End.Statistics[Count]);
+        Assert.Equal(8, r.End.Stock(Bolts));
+        Assert.Equal(4, r.End.GuildTasks["Test:Create"].Progress);
+        Assert.Equal(1, r.End.Stock(Heads));
+        Assert.Equal(8, r.End.ReservedBank[Heads]);
+        Assert.Equal(Next, r.End.Guild[Skill].RankMin);
+        var rank = Assert.Single(r.Events, e => e.Event is ActionTaken);
+        Assert.Equal(1, rank.Hours, 9);
+        Assert.Equal(0, ((ActionTaken)rank.Event).Hours);
+    }
+
+    [Fact]
+    public void An_unavailable_supply_stops_before_awarding_points_or_materials()
+    {
+        var r = Play(Start, options: Loop with { Suppliers = ["smith"] });
+        Assert.False(r.Reached);
+        Assert.Equal(0, r.Hours);
+        Assert.Equal(First, r.End.Guild[Skill].RankMin);
+        Assert.Empty(r.End.GuildTasks);
+        Assert.Equal(0, r.End.Stock(Bolts));
+        Assert.DoesNotContain(r.Events, e => e.Event is ActionTaken);
+    }
+
+    [Fact]
+    public void Partial_work_is_paid_and_resumes_from_actual_counters()
+    {
+        var world = Start with { Bank = Start.Bank.Add(Heads, new Flow(9)) };
+        var partial = Play(world, options: Loop with { HorizonHours = 0.25 });
+        Assert.False(partial.Reached);
+        Assert.Equal(20, partial.End.Xp[Skill].Value);
+        Assert.Equal(4, partial.End.Statistics[Count]);
+        Assert.Equal(5, partial.End.Stock(Heads));
+        Assert.Equal(2, partial.End.GuildTasks["Test:Create"].Progress);
+        Assert.Equal(First, partial.End.Guild[Skill].RankMin);
+        var resumed = Play(partial.End);
+        Assert.True(resumed.Reached);
+        Assert.Equal(0.3, resumed.Hours, 9);
+        Assert.Equal(8, resumed.End.Statistics[Count]);
+        Assert.Equal(1, resumed.End.Stock(Heads));
+        Assert.Equal(Next, resumed.End.Guild[Skill].RankMin);
+
+        var stop = Play(world, xp: 30);
+        Assert.True(stop.Reached);
+        Assert.Equal(0.3, stop.Hours, 9);
+        Assert.Equal(6, stop.End.Stock(Bolts));
+        Assert.Equal(First, stop.End.Guild[Skill].RankMin);
+        Assert.Equal(1, stop.End.Guild[Skill].Points.Min);
+        Assert.DoesNotContain(stop.Events, e => e.Event is ActionTaken);
+    }
+
+    [Fact]
+    public void Following_keeps_the_activities_until_the_rank_is_earned_on_the_save()
+    {
+        using var data = Config();
+        var rates = new Rates();
+        var world = Start with { Bank = Start.Bank.Add(Heads, new Flow(9)) };
+        var options = new SearchOptions { Loop = Loop };
+        var guild = new GuildUpgrades(data, rates, options.UnitHours, schedule: true);
+        var order = Assert.Single(guild.Available(world, Skill));
+        var tracker = new PlanTracker(rates, guild, "fletch", new WorldGoal.Xp(Skill, 60), new FastestPolicy(),
+            new TrackerOptions { Search = options, GapSeconds = double.PositiveInfinity });
+        SearchStep[] script = [options.Buy(world, order, 42), new SearchStep.Run("Test:Train", null, "Train")];
+        var first = tracker.Adopt(new Observation(world, Skill, "Test:Make"), script);
+        Assert.Equal("Make bolts", first.Next);
+        Assert.Equal(0.5, first.PlanHours, 9);
+        for (int i = 1; i <= 4; i++)
+        {
+            var progress = world with
+            {
+                Time = world.Time.AddMinutes(i * 6),
+                Xp = world.Xp.SetItem(Skill, new Flow(i * 10)),
+                Bank = world.Bank.SetItem(Heads, new Flow(9 - i * 2)).Add(Bolts, new Flow(i * 2)),
+                Statistics = world.Statistics.Add(Count, i * 2),
+                GuildTasks = world.GuildTasks.Add("Test:Create", new SavedMasteryTask(i, i == 4, false)),
+            };
+            var earned = new MasteryGuild(data).AnalyzeSkill(Skill, progress.GuildTasks, progress.State(data))!;
+            progress = progress with { Guild = world.Guild.SetItem(Skill, GuildRank.From(MasteryGuild.Standing(earned))) };
+            var sync = tracker.Observe(new Observation(progress, Skill, "Test:Make"));
+            Assert.Equal(0.5 - i * 0.1, sync.PlanHours, 9);
+            Assert.Equal(i < 4 ? "Make bolts" : "Train", sync.Next);
+            Assert.Equal(i < 4, tracker.Steps.Any(step => step is SearchStep.Buy));
+            Assert.Equal(8, tracker.Run!.End.Stock(Bolts));
+            Assert.Equal(60, tracker.Run.End.Xp[Skill].Value);
+        }
+    }
+
+    [Fact]
+    public void A_missing_quote_does_not_hide_a_workable_recipe_or_make_a_free_one_expensive()
+    {
+        var made = Play(Start, price: null);
+        Assert.True(made.Reached);
+        Assert.Equal(1.25, made.Hours, 9);
+        Assert.Equal(2, made.End.Stock(Heads));
+        Assert.Equal(Next, made.End.Guild[Skill].RankMin);
+        var free = Play(Start, options: Loop with { Suppliers = [], IsFree = item => item == Heads }, price: null);
+        Assert.True(free.Reached);
+        Assert.Equal(0.5, free.Hours, 9);
+        Assert.Equal(0, free.End.Stock(Heads));
+        Assert.Equal(Next, free.End.Guild[Skill].RankMin);
+        Assert.DoesNotContain(free.Stretches, t => t.Skill is "smith" or "mine");
+    }
+
+    [Fact]
+    public void A_level_mid_order_changes_the_rate_for_the_remaining_two_actions()
+    {
+        double edge = ExperienceTable.XpForLevel(2);
+        var world = Start with
+        {
+            Bank = Start.Bank.Add(Heads, new Flow(9)),
+            Xp = Start.Xp.SetItem(Skill, new Flow(edge - 20)),
+        };
+        var r = Play(world, edge + 40);
+        Assert.True(r.Reached);
+        var crafts = r.Stretches.Where(s => s.RowId == "Test:Make").ToArray();
+        Assert.Equal([2d, 2d], crafts.Select(s => s.Actions));
+        Assert.Equal([100d, 200d], crafts.Select(s => s.XpPerHour));
+        Assert.Equal(0.3, crafts.Sum(s => s.Hours), 9);
+        Assert.Equal(0.4, r.Hours, 9);
+        Assert.Equal(8, r.End.Statistics[Count]);
+        Assert.Equal(1, r.End.Stock(Heads));
+        Assert.Equal(edge + 40, r.End.Xp[Skill].Value, 9);
+        Assert.Equal(Next, r.End.Guild[Skill].RankMin);
+    }
+
+    [Fact]
+    public void A_rank_earned_on_the_last_action_is_reported_at_the_goal()
+    {
+        var world = Start with { Bank = Start.Bank.Add(Heads, new Flow(9)) };
+        var r = Play(world, 40);
+        Assert.True(r.Reached);
+        Assert.Equal(0.4, r.Hours, 9);
+        Assert.Equal(Next, r.End.Guild[Skill].RankMin);
+        var marker = Assert.Single(r.Events, e => e.Event is ActionTaken { Id: Rank, Hours: 0 });
+        Assert.Equal(r.Hours, marker.Hours, 9);
+        Assert.Contains(WorldInput.Guild, marker.Touched);
+    }
+
+    [Fact]
+    public void Following_reprices_only_the_ingredients_still_missing_at_each_save()
+    {
+        using var data = Config();
+        var rates = new Rates();
+        var world = Start with { Bank = Start.Bank.Add(Heads, new Flow(1)) };
+        var options = new SearchOptions { Loop = Loop };
+        var guild = new GuildUpgrades(data, rates, options.UnitHours, schedule: true);
+        var order = Assert.Single(guild.Available(world, Skill));
+        var tracker = new PlanTracker(rates, guild, "fletch", new WorldGoal.Xp(Skill, 60), new FastestPolicy(),
+            new TrackerOptions { Search = options, GapSeconds = double.PositiveInfinity });
+        SearchStep[] script = [options.Buy(world, order, 42), new SearchStep.Run("Test:Train", null, "Train")];
+        var first = tracker.Adopt(new Observation(world, Mine, Ore), script);
+        Assert.Equal(1.1, first.PlanHours, 9);
+        foreach (var (mine, smith) in new[] { (2, 0), (4, 0), (4, 2), (4, 4) })
+        {
+            var progress = world with
+            {
+                Time = world.Time.AddMinutes(3 * mine + 6 * smith),
+                Bank = world.Bank.SetItem(Ore, new Flow(mine - smith)).SetItem(Heads, new Flow(1 + 2 * smith)),
+                Xp = world.Xp.SetItem(Mine, new Flow(2.5 * mine)).SetItem(Smith, new Flow(2 * smith)),
+            };
+            var sync = tracker.Observe(new Observation(progress, smith == 0 ? Mine : Smith, smith == 0 ? Ore : Heads));
+            Assert.Equal(1.1 - mine * 0.05 - smith * 0.1, sync.PlanHours, 9);
+            if (smith == 4) Assert.Equal("Make bolts", sync.Next);
+            var steps = tracker.Run!.Stretches;
+            Assert.Equal(4 - mine, steps.Where(s => s.RowId == Ore).Sum(s => s.Actions), 9);
+            Assert.Equal(4 - smith, steps.Where(s => s.RowId == Heads).Sum(s => s.Actions), 9);
+            Assert.Equal(4, steps.Where(s => s.RowId == "Test:Make").Sum(s => s.Actions), 9);
+            Assert.Contains(tracker.Steps, step => step is SearchStep.Buy);
+            Assert.Equal(8, tracker.Run!.End.Stock(Bolts));
+            Assert.Equal(60, tracker.Run.End.Xp[Skill].Value);
+        }
+    }
+
+    [Fact]
+    public void Cooking_credit_is_primary_products_after_success_and_doubling()
+    {
+        using var data = new GameData();
+        data.AddPackage("""
+          {"Namespace":"Test","EntityConfig":{"MelvorBase:Fletching":{
+            "MasteryGuildTasks":[{"Id":"Test:Cook"}],
+            "MasteryGuildRanks":[{"Id":"Test:First"},{"Id":"Test:Next"}]}},
+           "Objects":{"MasteryGuildCategory":[{"Id":"Test","BasePoints":2}],
+            "MasteryGuildRank":[{"Id":"First","PointPercentRequired":0},{"Id":"Next","PointPercentRequired":1}],
+            "MasteryGuildTask":[{"Id":"Cook","Category":"Test:Test","Goal":{"Type":"MelvorBase:CookRecipe",
+              "Data":{"Recipe":"Test:Make","MaxProgress":6,"UseOutputQuantity":true}}}]}}
+          """u8.ToArray());
+        var rates = new Rates();
+        var guild = new GuildUpgrades(data, rates, new Dictionary<string, double?>(), schedule: true);
+        var world = Start with { Bank = Start.Bank.Add(Heads, new Flow(9)) };
+        var order = Assert.Single(guild.Available(world, Skill));
+        // Model 1.5 primary products per attempt and a second yield that
+        // does not count. Neither the attempt nor all drops are the event.
+        Assert.Equal(0.4, order.WorkHours, 9);
+        var opts = new SearchOptions { Loop = Loop };
+        var buy = opts.Buy(world, order, order.WorkHours);
+        WorldRun Run(WorldSnapshot w, double horizon) => HorizonSearch.Evaluate(w, rates, guild, "fletch",
+            new WorldGoal.Xp(Skill, 40), new FastestPolicy(), [buy], Loop with { HorizonHours = horizon }).Run;
+        var partial = Run(world, 0.1);
+        Assert.Equal(1.5, partial.End.GuildTasks["Test:Cook"].Progress, 9);
+        Assert.Equal(2, partial.End.Statistics[Count]);
+        Assert.Equal(First, partial.End.Guild[Skill].RankMin);
+        Assert.Equal(0.3, Assert.Single(guild.Available(partial.End, Skill)).WorkHours, 9);
+        var end = Run(partial.End, 1);
+        Assert.Equal(0.3, end.Hours, 9);
+        Assert.Equal(6, end.End.GuildTasks["Test:Cook"].Progress, 9);
+        Assert.Equal(1, end.End.Stock(Heads));
+        Assert.Equal(Next, end.End.Guild[Skill].RankMin);
+    }
+
+    [Fact]
+    public void An_unpriced_input_cannot_displace_a_known_way_to_earn_the_points()
+    {
+        using var data = Config();
+        var rates = new Rates(freeAlternative: true);
+        var world = Start with
+        {
+            GuildTasks = Start.GuildTasks.Add("Test:Create", new SavedMasteryTask(4, true, false)),
+            Guild = Start.Guild.SetItem(Skill, Start.Guild[Skill] with { Points = new Interval(1, 1), TasksDone = 1 }),
+        };
+        var guild = new GuildUpgrades(data, rates, new Dictionary<string, double?>(), schedule: true);
+        var order = Assert.Single(guild.Available(world, Skill));
+        Assert.Empty(order.Items);
+        Assert.Equal(0.6, order.WorkHours, 9);
+        var options = new SearchOptions { Loop = Loop with { Suppliers = [] } };
+        var run = HorizonSearch.Evaluate(world, rates, guild, "fletch", new WorldGoal.Xp(Skill, 60),
+            new FastestPolicy(), [options.Buy(world, order, 0.6)], options.Loop).Run;
+        Assert.True(run.Reached);
+        Assert.Equal("Test:Train", Assert.Single(run.Stretches).RowId);
+        Assert.Equal(6, run.End.Statistics[Count]);
+        Assert.Equal(Next, run.End.Guild[Skill].RankMin);
+    }
+}

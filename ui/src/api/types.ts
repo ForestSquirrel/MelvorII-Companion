@@ -2379,6 +2379,8 @@ export interface WorldProduction {
 
 export interface WorldProductionStep {
   actions: number;
+  /** Activities selected to earn this rank during level training. */
+  guildRank?: string;
   taskProgress?: number;
   techniqueCredit?: PlanQuantity[];
   knowledge?: { from: number; to: number };

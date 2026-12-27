@@ -413,7 +413,8 @@ internal sealed partial class WorldView
         var offers = new AnyUpgrades(new ShopUpgrades(lk.Data), tools, new GearUpgrades(lk.Data, tools, forLevels: forLevels, wornCounted: true),
             new AstrologyUpgrades(lk.Data, level?.Skill == "astrology" ? training : null,
                 fastest && level?.Skill == "astrology" ? FastestStudy : null),
-            guild ? new GuildUpgrades(lk.Data, rates, rates.UnitHours, rates.Lists.Free, training, fastest) : new AnyUpgrades());
+            guild ? new GuildUpgrades(lk.Data, rates, rates.UnitHours, rates.Lists.Free, training, fastest,
+                schedule: level is not null, freeInputs: level?.FreeInputs == true) : new AnyUpgrades());
         return rates.Lists.Banned.Count == 0 ? offers : new AllowedUpgrades(offers, rates.Lists.Banned);
     }
 
@@ -1569,7 +1570,7 @@ internal sealed partial class WorldView
         for (int i = i0 + 1; first.Hunt is null && i < merged.Count && merged[i].RowId == first.RowId && merged[i].Variant == first.Variant
             && merged[i].FightLoadout == first.FightLoadout && merged[i].HuntMethod == first.HuntMethod; i++) to = merged[i].To;
         var stop = run.Events.FirstOrDefault(e => e.Hours > first.From + 1e-9 && e.Hours <= to + 1e-9 &&
-            (e.Event is Converted or ActionTaken or TargetComplete or SlayerCompleted || e.Hours < to - 1e-9 && e.Supply?.Manual == true));
+            (e.Event is Converted or ActionTaken or TargetComplete or SlayerCompleted or GuildWorkDone || e.Hours < to - 1e-9 && e.Supply?.Manual == true));
         if (stop is not null) to = stop.Hours;
         var end = stop?.Event ?? StepEnd(run.Events, to);
         bool guild = key.StartsWith(WorldCombat.TaskPrefix, StringComparison.Ordinal);
@@ -1601,6 +1602,8 @@ internal sealed partial class WorldView
             Converted c when production is ProductGoal p && c.Item == p.Item => $"you can get {ItemName(c.Item)}",
             Converted c => $"you need more {ItemName(c.Item)}",
             ActionTaken when production is NodeGoal => "you have a point to spend",
+            ActionTaken action when action.Id.StartsWith("guild:", StringComparison.Ordinal) => $"you earn {action.Label}",
+            GuildWorkDone work => $"you finish this batch for {work.Rank}",
             ActionTaken => "the next upgrade",
             DetourEnds => "an upgrade's detour ends",
             StockReached sr when first.StockTarget is { } target && (first.EnemyId is not null || first.RolledItem is not null) =>
@@ -1714,7 +1717,8 @@ internal sealed partial class WorldView
             Converted x => new WorldStretchDto(e.Hours, e.Hours, "get", x.Id, x.Description(), 0, 0, 0, true,
                 Production: production is null || x.Costs is null ? null : ConversionStep(x, production),
                 Outside: x.Id == Planner.BuySource ? new(lk.Ref("Item", x.Item), x.Uses) : null),
-            ActionTaken x => new WorldStretchDto(e.Hours, e.Hours, "get", x.Id, $"{Upgrades.Verb(x.Id)} {x.Label}", 0, 0, 0, true),
+            ActionTaken x => new WorldStretchDto(e.Hours, e.Hours, "get", x.Id,
+                x.Id.StartsWith("guild:", StringComparison.Ordinal) ? $"Rank earned · {x.Label}" : $"{Upgrades.Verb(x.Id)} {x.Label}", 0, 0, 0, true),
             _ => throw new InvalidOperationException(),
         }).ToList();
         var stretches = Runs();

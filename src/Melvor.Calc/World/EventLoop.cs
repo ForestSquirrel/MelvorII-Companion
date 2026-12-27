@@ -296,7 +296,7 @@ public static class EventLoop
         public IActivityPolicy Policy { get; private set; }
         private readonly LoopOptions _options;
         private readonly bool _training;
-        public LoopOptions O => _equipment?.Whole ?? _options;
+        public LoopOptions O => _equipment?.Whole ?? (_guild is null ? _options : WholeTiming);
         public string? Entity { get; }
         private readonly Func<string, bool> _isFree;
         private readonly Dictionary<string, ILane> _lanes;
@@ -321,6 +321,7 @@ public static class EventLoop
         private WorldAction? _pending;
         private sealed record EquipmentOrder(WorldAction Equip, PlanRow Materials, LoopOptions Whole);
         private EquipmentOrder? _equipment;
+        private GuildRoute? _guild;
         private IWorldRates SupplyRates => _equipment is null ? Rates : Rates.EquipmentSources;
 
         // Free action inputs do not grant an outfit, the pieces of a key or shop
@@ -477,7 +478,8 @@ public static class EventLoop
         private IReadOnlyList<PlanFood>? _foods;
         // A named recipe may depend on several other crafts. Give these goals
         // the Planner's eight tiers without widening every training rollout.
-        private bool Production => _equipment is not null || Goal is WorldGoal.Stock or ProductGoal or WorldGoal.Actions { RowIds: not null } or WorldGoal.Technique or TechniqueSet;
+        private bool Production => _equipment is not null || _guild is not null ||
+            Goal is WorldGoal.Stock or ProductGoal or WorldGoal.Actions { RowIds: not null } or WorldGoal.Technique or TechniqueSet;
         private bool DeepSupplies => Production || Goal is WorldGoal.Xp { RowIds: not null } or WorldGoal.Xp { FastestXp: true };
         private int SupplyDepth => DeepSupplies ? 8 : 4;
         private bool RecipeTraining => O.WholeActions && !O.StockFirst && O.HasSuppliers && !O.FitSuppliesToHorizon &&
@@ -1203,7 +1205,7 @@ public static class EventLoop
                 double hours = depth == 0 ? recipeUses ?? HoursToDecision(want) : needed;
                 if (refill && double.IsFinite(hours)) shortage = Refill(row, hours, fights, pending, topUp);
                 if (depth == 0)
-                    trainingXp = !recipe && (!O.WholeActions || want.RecipeInputs is not null) && !_training && Goal is WorldGoal.Xp xp &&
+                    trainingXp = _guild is null && !recipe && (!O.WholeActions || want.RecipeInputs is not null) && !_training && Goal is WorldGoal.Xp xp &&
                         xp.Skill == Entity && double.IsFinite(hours) ? want.XpPerHour : 0;
                 double beforeRounding = hours;
                 // Round the consumer's batch before subtracting its existing stock.
@@ -1417,7 +1419,7 @@ public static class EventLoop
             double xp = Value(S.Xp, entity);
             int level = Level(xp);
             int next = _rows.Where(r => !r.Unlocked && r.LevelRequired > level).Select(r => r.LevelRequired).DefaultIfEmpty(int.MaxValue).Min();
-            double hours = double.PositiveInfinity;
+            double hours = _guild?.Hours(S, want) ?? double.PositiveInfinity;
             if (want.Training is not null)
             {
                 next = level + 1;
@@ -1578,6 +1580,11 @@ public static class EventLoop
                 SupplyEquipment();
                 return;
             }
+            if (_guild is not null)
+            {
+                ContinueGuild();
+                return;
+            }
             if (Goal is WorldGoal.Xp { FastestXp: true }) c = c with { Rows = Goal.Choices(c.Rows) };
             if (_supplying is not null) c = c with { Supplying = Resolve(c.Rows, _supplying) };
             if (AwaitDecision && Policy.IsDecision(c))
@@ -1591,7 +1598,12 @@ public static class EventLoop
             {
                 _gather = null;
                 _supplying = null;
-                if (O.EquipmentSuppliers is { } sources && Goal is WorldGoal.Xp && Upgrades.Verb(act.Id) == "equip"
+                if (act.Guild is { } guild && Goal is WorldGoal.Xp)
+                {
+                    _guild = guild;
+                    ContinueGuild();
+                }
+                else if (O.EquipmentSuppliers is { } sources && Goal is WorldGoal.Xp && Upgrades.Verb(act.Id) == "equip"
                     && act.ItemCosts is { Count: > 0 } costs)
                 {
                     act = act with { Hours = 0 };
@@ -1648,6 +1660,14 @@ public static class EventLoop
             _pending = act;
         }
 
+        private void ContinueGuild()
+        {
+            var guild = _guild!;
+            var activity = guild.Next(S, Goal.Choices(_rows));
+            Row = Supply(activity);
+            _supplying = _gather is null ? null : activity;
+        }
+
         private void SupplyEquipment()
         {
             var order = _equipment!;
@@ -1668,7 +1688,7 @@ public static class EventLoop
         private Runner(Runner r)
         {
             Start = r.Start; Rates = r.Rates; SkillKey = r.SkillKey; Goal = r.Goal; Policy = r.Policy.Branch(); Entity = r.Entity;
-            _options = r._options; _equipment = r._equipment; _training = r._training;
+            _options = r._options; _equipment = r._equipment; _guild = r._guild; _training = r._training;
             _isFree = r._isFree; _lanes = r._lanes; _stretches = [.. r._stretches]; _events = [.. r._events];
             _passive = r._passive; _waiting = r._waiting; _crops = r._crops;
             S = r.S; T = r.T; Counter = r.Counter; _phase = r._phase; _session = r._session; _rows = r._rows; Row = r.Row;
@@ -1729,7 +1749,7 @@ public static class EventLoop
             Row?.RowId, Row?.Variant, _session, Counter.ToString("R", System.Globalization.CultureInfo.InvariantCulture),
             _phase.ToString("R", System.Globalization.CultureInfo.InvariantCulture), Reached, Finished, _pending?.Id,
             _busyUntil.ToString("R", System.Globalization.CultureInfo.InvariantCulture), Row?.Skill, _gather, _supplying?.RowId, _supplying?.Variant,
-            _equipment?.Equip.Id);
+            _equipment?.Equip.Id ?? _guild?.Id);
 
         /// <summary>A detour is running (an action's costs being got): no activity runs until it ends.</summary>
         public bool Busy => !double.IsNaN(_busyUntil);
@@ -1839,6 +1859,8 @@ public static class EventLoop
                     if (_gather is { } gat && gat.Item != Loot?.Item && gat.Target > S.Stock(gat.Item)
                         && NetOutput(r, gat.Item) is var net and > 0)
                         due.Add((Until(gat.Target - S.Stock(gat.Item), net, aph, timing, _phase), new StockReached(gat.Item)));
+                    if (_guild is not null && r.Skill is null && _guild.Hours(S, r) is var work and > 0)
+                        due.Add((Until(work, 1, aph, timing, _phase), new GuildWorkDone(r.RowId, _guild.Name)));
                 }
                 var view = new LaneView(S, T, Start.Time, _session.Online);
                 // Past the offline cap no game ticks run: lanes stand still until the player is back.
@@ -1878,7 +1900,8 @@ public static class EventLoop
                 {
                     string why = _waiting is { } wait ? O.Passive!.Shortfall(wait.Item, S)
                         : Row is not null ? $"{Row.Name} cannot run" : _equipment is { } gear
-                        ? $"cannot obtain {gear.Equip.Label} with these supplies" : "no usable action";
+                        ? $"cannot obtain {gear.Equip.Label} with these supplies"
+                        : _guild is { } guild ? $"cannot finish {guild.Name} with the chosen activities" : "no usable action";
                     _events.Add(new TimedEvent(T, new Stuck(why) { UnavailableIngredients = _unavailableIngredients }, none));
                     Finished = true;
                     break;
@@ -1921,7 +1944,21 @@ public static class EventLoop
                 OrderForFight(shopping, row, row.ActionsPerHour > 0 ? actions / row.ActionsPerHour : hours);
             (S, Counter) = EventLoop.Advance(S, Start, T + hours, row, hours, actions, Goal, Counter,
                 row is null ? Entity! : RowEntity, _isFree, _timingOnly ? null : _stretches, SkillKey, _session.Online, T, _gather?.Target, O.Slayer?.Sample ?? 0,
-                paid, SharedStats, CombatOdds, _equipment?.Equip.Id, _gather?.Item, kills);
+                paid, SharedStats, CombatOdds, _equipment?.Equip.Id ?? _guild?.Id, _gather?.Item, kills);
+            if (_guild is not null && row is not null && RowKey == SkillKey && actions > 0)
+            {
+                S = _guild.Refresh(_guild.Credit(S, row, row.ActionsPerHour > 0 ? actions / row.ActionsPerHour : hours));
+                // The game awards the rank on the qualifying action, including
+                // when the XP goal ends the plan before the next decision.
+                if (_guild.Earned(S))
+                {
+                    var earned = new ActionTaken(_guild.Id, _guild.Name + " (Mastery Guild)", 0);
+                    _events.Add(new TimedEvent(T + hours, earned, ImmutableHashSet.Create(WorldInput.Guild)));
+                    _guild = null;
+                    _gather = null;
+                    _supplying = null;
+                }
+            }
             if (row is null && hours > 0 && !_timingOnly && !_session.Capped && _waiting is { } wait)
                 _stretches[^1] = _stretches[^1] with { Name = O.Passive!.WaitFor(wait.Item), SupplyItem = wait.Item };
             if (row is not null) _phase = NextPhase(_phase, hours * row.ActionsPerHour);
