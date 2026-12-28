@@ -293,6 +293,32 @@ public class RecipeTrainingTests
         Assert.Equal(["mine", "craft"], tracker.Run!.Merged().Select(s => s.RowId));
     }
 
+    [Fact]
+    public void Gather_once_when_new_recipes_unlock_but_the_same_craft_wins()
+    {
+        double next = ExperienceTable.XpForLevel(2), target = ExperienceTable.XpForLevel(4);
+        var world = Bank() with { Xp = WorldSnapshot.Empty<Flow>().Add("T:make", new Flow(next - 4)) };
+        var rates = new Rates([Row("craft", 60, "ore"),
+            Row("other", 30, "ore") with { Unlocked = false, LevelRequired = 2 },
+            Row("another", 30, "ore") with { Unlocked = false, LevelRequired = 3 }],
+            Row("mine", 60, null, "ore"));
+        var goal = new WorldGoal.Xp("T:make", target);
+        var options = new SearchOptions { Loop = Loop, MaxDepth = 0 };
+        var policy = new RunnablePolicy();
+        var shop = new AnyUpgrades();
+        var first = HorizonSearch.Solve(world, rates, shop, "make", goal, policy, options);
+        Assert.True(first.Timeline.Merged().Count > 2);
+        var (plan, chosen) = SupplyBatches.Compare(first, world, rates, shop, "make", goal, policy, options);
+        var steps = plan.Timeline.Merged();
+        Assert.Equal(["mine", "craft"], steps.Select(s => s.RowId));
+        Assert.Equal(target - next + 4, steps[0].Actions, 8);
+        Assert.Equal(0, plan.Timeline.End.Stock("ore"), 8);
+        Assert.Equal(first.BestScore, plan.BestScore, 8);
+        var tracker = new PlanTracker(rates, shop, "make", goal, policy, new TrackerOptions { Search = chosen });
+        tracker.Adopt(new(world, null, null), plan.Steps, plan.Tree);
+        Assert.Equal(["mine", "craft"], tracker.Run!.Merged().Select(s => s.RowId));
+    }
+
     private sealed class DiscountRates(double miningSpeed) : IWorldRates
     {
         public string SkillEntity(string k) => "T:" + k;

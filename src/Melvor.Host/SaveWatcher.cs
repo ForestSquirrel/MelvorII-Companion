@@ -37,6 +37,14 @@ public sealed class SaveWatcher : IDisposable
     /// <summary>Manual polling keeps a snapshot stable until the caller explicitly requests a new read.</summary>
     internal SaveWatcher(Func<string?> findSave) => _findSave = findSave;
 
+    internal SaveWatcher(SaveFile snapshot) : this(() => null)
+    {
+        Current = snapshot;
+        Bank = snapshot.ReadBank();
+        Found = snapshot.ReadFoundItems();
+        Mastery = MasteryGuild.ReadAllTasks(snapshot);
+    }
+
     public SaveWatcher(Func<string?> findSave, TimeSpan interval) : this(findSave)
     {
         _timer = new Timer(_ => Poll(), null, TimeSpan.Zero, interval);

@@ -167,12 +167,22 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
         if (i is null) return PetDetail(id);
         string? desc = i.Json.TryGetProperty("Description", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() : null;
         var target = Ref(ItemType, id);
+        Dictionary<string, int>? purchases = null;
+        bool Purchased(IndexEdge edge)
+        {
+            if (edge.SourceType != "ShopPurchase" || save?.Current is not { } current ||
+                Data.Get(edge.SourceType, edge.SourceId) is not { } purchase ||
+                !purchase.Json.TryGetProperty("DefaultBuyLimit", out var limit) ||
+                !limit.TryGetInt32(out int max) || max <= 0) return false;
+            purchases ??= current.ReadShopPurchases();
+            return purchases.GetValueOrDefault(edge.SourceId) >= max;
+        }
         IndexEdgeDto Dto(IndexEdge e) => new(e.Role.ToString().ToLowerInvariant(), SourceRef(e.SourceType, e.SourceId), target,
             GroupRef(e.SourceType, e.SourceId),
             e.Quantity ?? e.MinQuantity,
             e.Quantity is null && e.MaxQuantity is { } max && max != e.MinQuantity ? max : null,
             e.Chance, Requirement(e.SourceType, e.SourceId), e.Role.IsSource() ? Inputs(e) : null, Unavailable(e),
-            lk.LocationsOf(e.SourceType, e.SourceId), Jump(e));
+            lk.LocationsOf(e.SourceType, e.SourceId), Jump(e), Purchased(e));
         var s = Summary(i);
         return new ItemDetailDto(id, ItemType, s.Name, s.Icon, s.Category, s.SellsFor, s.Owned, s.Found, Lookups.PlainText(desc),
             Index.SourcesOf(id).Select(Dto).OrderBy(x => x.Unavailable is not null).ToList(),

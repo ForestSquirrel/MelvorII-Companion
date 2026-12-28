@@ -73,7 +73,7 @@ internal sealed partial class WorldView
         gain.Progress.Select(kv => new WorldSlayerCreditDto(MasterRef(kv.Key), kv.Value)).ToList());
 
     private JobStatusDto<WorldPlanResultDto> StartSlayer(SaveFile save, WorldSnapshot w, WorldPlanRequestDto req,
-        IReadOnlyDictionary<string, WorldItemSourceDto>? selected, SkillTask? task = null)
+        IReadOnlyDictionary<string, WorldItemSourceDto>? selected, Action<JobStatusDto<WorldPlanResultDto>, string?>? observe, SkillTask? task = null)
     {
         var loadout = SearchLoadout(req, task?.Info);
         var pools = SimView.AssignmentPools(lk.Data, w);
@@ -94,7 +94,7 @@ internal sealed partial class WorldView
             string why = task.Info.Master is { } fixedMaster ? $"Get an assignment from {fixedMaster.Name} first."
                 : "Choose a Slayer master with an active assignment.";
             return _job.Start(new JobStatusDto<WorldPlanResultDto>("", "starting", 0, 1, 0, 0, false, null, null), (_, _, _) =>
-                new("", "done", 1, 1, 1, 0, true, null, NoTaskRun(w, task, false, why) with { ReservedBank = Reserved(w), Sources = selected })).Status();
+                new("", "done", 1, 1, 1, 0, true, null, NoTaskRun(w, task, false, why) with { ReservedBank = Reserved(w), Sources = selected }), observe: observe).Status();
         }
         if (req.Skill is not null || req.TaskId is not null || req.SecondTaskId is not null || req.SecondFight is not null ||
             req.Enemy is not null || req.Kills is not null || req.MinHit is not null || req.Style is not null || req.Stance is not null ||
@@ -166,7 +166,7 @@ internal sealed partial class WorldView
                 { Ledger = forecast.Incomplete ? null : Ledger(run) };
             return new JobStatusDto<WorldPlanResultDto>("", "done", 1, 1, 1, 0, true, null,
                 Identify(CheckRoute(result, w, options.Luck, cancel, StartTracking), cancel) with { SearchMs = clock.Elapsed.TotalMilliseconds });
-        });
+        }, observe: observe);
         return job.Status();
     }
 }

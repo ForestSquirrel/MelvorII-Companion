@@ -82,6 +82,12 @@ internal sealed class WorldSkillTasks(Lookups lk, CalcView calc, MasteryView mas
         .Select(t => new GuildProgress.Rule(t.Info.Skill.Id, t.Work!, t.Rows, t.Info.Points)),
         combat is null ? null : combat.Progress);
 
+    public WorldRankCreditDto Credit(string id)
+    {
+        var info = _tasks.Value[id].Info;
+        return new(id, info.Label, info.Points);
+    }
+
     public bool Supports(string id) => _tasks.Value.TryGetValue(id, out var t) && (t.Work is not null || t.Equipment is not null);
 
     public IReadOnlyList<WorldSkillTaskDto> Unfinished(WorldSnapshot world, IWorldRates rates, IWorldRates baited)

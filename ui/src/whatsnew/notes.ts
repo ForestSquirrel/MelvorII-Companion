@@ -1,27 +1,82 @@
 // SPDX-License-Identifier: MIT
 /**
- * The "What's new" popup shown at app start. Written by hand: keep it short, for players, not a commit log.
+ * The "What's new" popup shown at app start. Keep each entry short and written for players.
  *
- * Bump `version` when you write notes for a new release: everyone who ticked "Don't show again" sees the popup once
- * more. Leave it unchanged for a release with nothing worth telling and the popup stays quiet.
+ * Prepend new notes to RELEASE_NOTES. The first entry opens by default and controls "Don't show again".
+ * Leave the list unchanged for a release with no new notes.
  */
 export interface WhatsNewSection {
   heading?: string;
-  items: string[];
-  /** "hotfix": highlighted, for a fix shipped on top of the notes of the last release. */
-  tone?: "hotfix";
+  intro?: string;
+  items?: string[];
+  tone?: "hotfix" | "feature";
+  details?: { summary: string; paragraphs: [heading: string, text: string][] };
 }
 
 export interface WhatsNew {
   /** Identity of these notes (usually the release they ship with). Changing it shows the popup again. */
   version: string;
-  title: string;
+  title?: string;
   /** Optional line under the title. */
   intro?: string;
   sections: WhatsNewSection[];
 }
 
-export const WHATS_NEW: WhatsNew = {
+const v110: WhatsNew = {
+  version: "1.1.0",
+  sections: [
+    {
+      heading: "Planner fixes and refinements",
+      tone: "hotfix",
+      items: [
+        "The Planner runs faster. For the quickest estimate, turn off “Compare skilling upgrades” to use your current setup.",
+        "UI was polished to become much more comfy, friendly and less ambiguous to use.",
+        "Resolved cases when planner oscillated, repeatedly gathering and crafting same thing in minor batches",
+      ],
+    },
+    {
+      heading: "New diagnostic export for bug reports",
+      tone: "feature",
+      intro:
+        "Choose “Report a bug…” in Plan options or below the sidebar themes. You can attach the encrypted ZIP to a GitHub issue. Nothing is sent automatically.",
+      details: {
+        summary: "What it shares & how it works",
+        paragraphs: [
+          ["Why your save helps",
+            "The hardest part of reproducing a Planner issue is matching your starting point. A stack of bars in your bank can let the Planner skip mining and smelting. Your levels, gear and unlocks also affect which routes it tries and how long the search takes."],
+          ["Your full save is optional",
+            "It’s off by default. Replaying a calculation requires its inputs (request.json) and the exact save it used (save.bin). That file includes your character’s name, ID, bank and all other saved data. You can leave it out and still send useful timings or errors."],
+          ["System and versions",
+            "The environment.json file lists the app, game and .NET versions, operating system, processor architecture, logical processor count and available memory. It allows the developer to create a sandbox for testing that matches your environment as closely as possible."],
+          ["Calculation and plans",
+            "Choose one of your last three calculations or skip this part. You can include phase timings and memory use (performance.json), the result (result.json) or an error (errors.log). Inputs and results can reveal progress or inventory even without a save. You can also include your draft or selected saved plans (plans.json)."],
+          ["Who can decrypt the report?",
+            "Only the developer has the private key needed to decrypt the report. That key has never been on GitHub and will never be published there. The app contains only the public key, which can encrypt reports but cannot decrypt them."],
+          ["Review and share",
+            "Open “Review files” to inspect each file and uncheck anything you want to leave out. The app encrypts the selected files and saves a ZIP on your device. To share it, attach the ZIP manually to your GitHub issue. “Copy GitHub summary” copies only the text of report.md. Anyone can read what you paste into a public issue."],
+        ],
+      },
+    },
+    {
+      heading: "Build your plan",
+      items: [
+        "Name and save a plan before calculating. Select the plan name to switch between saved plans and drafts.",
+        "Search for actions by name or category. The list shows the level you need for each one.",
+        "Choose a Mastery Guild rank as a goal and let the Planner find a route across tasks.",
+        "In Compare activities, you can now change one step while leaving the rest of the goal open to other activities.",
+      ],
+    },
+    {
+      heading: "Follow along",
+      items: [
+        "Dawnline now tracks the whole plan behind the cat. Move it back into the plan or turn it off in Plan options → Layout.",
+        "Open Progress to see what changed on your latest save. Small differences no longer replay the animation.",
+      ],
+    },
+  ],
+};
+
+const v100: WhatsNew = {
   version: "1.0.0",
   title: "The Planner plays out your options",
   intro:
@@ -45,12 +100,14 @@ export const WHATS_NEW: WhatsNew = {
   ],
 };
 
+export const RELEASE_NOTES = [v110, v100] as const;
+const latest = RELEASE_NOTES[0];
 const SEEN_KEY = "melvor-calc.whatsNewHidden";
 
 /** True unless the player ticked "Don't show again" for the current notes. */
 export function shouldShowWhatsNew(): boolean {
   try {
-    return localStorage.getItem(SEEN_KEY) !== WHATS_NEW.version;
+    return localStorage.getItem(SEEN_KEY) !== latest.version;
   } catch {
     return true;
   }
@@ -58,7 +115,7 @@ export function shouldShowWhatsNew(): boolean {
 
 export function saveWhatsNewHidden(hidden: boolean) {
   try {
-    if (hidden) localStorage.setItem(SEEN_KEY, WHATS_NEW.version);
+    if (hidden) localStorage.setItem(SEEN_KEY, latest.version);
     else localStorage.removeItem(SEEN_KEY);
   } catch {
     /* storage unavailable: shows again next start */

@@ -147,6 +147,7 @@ public sealed class ShopUpgrades(GameData data) : IUpgradeSource
         var list = new List<(GameObject, Upgrade)>();
         foreach (var p in data.OfType("ShopPurchase"))
         {
+            if (data.IsUnsold(p.Id)) continue;
             var j = p.Json;
             if (j.TryGetProperty("Provides", out var prov) && prov.ValueKind == JsonValueKind.Object
                 && (NonEmpty(prov, "Items") || NonEmpty(prov, "Currencies"))) continue;

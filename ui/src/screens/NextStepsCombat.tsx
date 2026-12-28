@@ -91,7 +91,7 @@ export function DropInputs({ drops, item, onItem, quantity, onQuantity, next }: 
     <>
       <div className="field field--inline" data-help="next.item">
         <span className="field-label">{next ? "Next drop" : "Drop"}</span>
-        <IconPicker value={item} placeholder={next ? "Pick next drop" : "Pick a drop"} options={drops} onChange={onItem} />
+        <IconPicker portal value={item} placeholder={next ? "Pick next drop" : "Pick a drop"} options={drops} onChange={onItem} />
       </div>
       <label className="field field--inline" data-help="next.quantity">
         <span className="field-label">Quantity</span>

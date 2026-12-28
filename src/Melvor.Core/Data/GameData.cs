@@ -38,6 +38,11 @@ public sealed class GameData : IDisposable
 {
     public const string EntityConfigType = "EntityConfig";
 
+    private readonly HashSet<string> _shopListed = new(StringComparer.Ordinal);
+
+    /// <summary>Old tools still have ShopPurchase objects but the shop only offers configured purchases.</summary>
+    public bool IsUnsold(string id) => _shopListed.Count > 0 && !_shopListed.Contains(id);
+
     private readonly List<JsonDocument> _docs = [];
     private readonly Dictionary<string, List<GameObject>> _byId = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<GameObject>> _byType = new(StringComparer.Ordinal);
@@ -89,6 +94,10 @@ public sealed class GameData : IDisposable
     {
         if (!_byTypeId.TryAdd((o.Type, o.Id), o))
             throw new InvalidDataException($"Duplicate {o.Type} id {o.Id}.");
+        if (o.Type == EntityConfigType && o.Json.TryGetProperty("Purchases", out var purchases)
+            && purchases.ValueKind == JsonValueKind.Array)
+            foreach (var entry in purchases.EnumerateArray())
+                if (entry.TryGetProperty("Id", out var id) && id.GetString() is { } key) _shopListed.Add(key);
         Bucket(_byId, o.Id).Add(o);
         Bucket(_byType, o.Type).Add(o);
     }

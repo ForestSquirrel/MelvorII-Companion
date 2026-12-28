@@ -19,6 +19,21 @@ public partial class WorldViewTests
             components: combat is null ? null : new Dictionary<string, IReadOnlyDictionary<string, byte[]>> { ["MelvorBase:Combat"] = combat });
 
     [GameDataFact]
+    public void Runecrafting_to_55_batches_each_repeated_rune_and_keeps_the_battlewand_switch()
+    {
+        using var watch = SyntheticPlanner(out _, ListSave(40));
+        var (view, _) = Setup(out _, source: watch);
+        var plan = Wait(view, view.Start(new WorldPlanRequestDto("sequence", Sequence: [new("goal", "runecrafting", 55)],
+            QuickPlan: true, CombatSuppliers: true, ProtectLocked: true, GatherPlanting: true)));
+        Assert.True(plan.Reached);
+        var batch = Assert.IsType<SupplyBatchComparison>(Assert.Single(plan.Parts!).Batching);
+        Assert.True(batch.GroupedSwitches < batch.OriginalSwitches);
+        Assert.Equal(batch.OriginalHours, batch.GroupedHours, 8);
+        Assert.Equal(["MelvorBase:BodyRune", "MelvorBase:FireBattlewand", "MelvorBase:DeathRune"],
+            plan.Stretches.Where(s => s.Production?.Main == true).Select(s => s.RowId));
+    }
+
+    [GameDataFact]
     public void Partial_free_lists_still_gather_the_other_ingredients_and_match_the_Planner()
     {
         using var watch = SyntheticPlanner(out _, ListSave());

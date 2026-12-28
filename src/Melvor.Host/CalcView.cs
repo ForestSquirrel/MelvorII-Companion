@@ -65,7 +65,7 @@ public sealed record CalcTableDto(
     IReadOnlyList<CalcColumnDto> Columns, IReadOnlyList<CalcOptionDto> Options, IReadOnlyList<CalcRowDto> Rows,
     bool GroupRows = false, SurvivalDto? Survival = null, IReadOnlyList<SimSlotDto>? Toolbelt = null, int? VirtualLevel = null);
 
-public sealed record CalcSkillDto(string Key, string Name, string Icon, int Level, int? VirtualLevel = null);
+public sealed record CalcSkillDto(string Key, string Name, string Icon, int Level, int? VirtualLevel = null, string? GuildSkill = null);
 
 /// <summary>One calculator row as a way to get items: per-hour gains with the save's modifiers (default options).</summary>
 public sealed record RateEntry(string Skill, string RowId, string Name, bool Unlocked, IReadOnlyDictionary<string, double> Gives);
@@ -240,7 +240,7 @@ internal sealed class CalcView(Lookups lk, SaveWatcher? save)
     {
         var (_, state) = Load();
         return Skills.Select(s => new CalcSkillDto(s.Key, Melvor.Core.Data.Skills.Name(s.Entity), Melvor.Core.Data.Skills.Icon(s.Entity),
-            Level(state, s.Entity), VirtualLevel(state, s.Entity))).ToList();
+            Level(state, s.Entity), VirtualLevel(state, s.Entity), s.Key is "farming" or "ranching" ? null : s.Entity)).ToList();
     }
 
     private static ModifierPartDto Part(ModifierPart p) => new(p.Stat, p.Total,

@@ -5,8 +5,15 @@ using System.Collections.Concurrent;
 using Melvor.Calc.Planning;
 using Melvor.Core.Data;
 using Melvor.Core.Progress;
+using Melvor.Core.Saves;
 
 namespace Melvor.Calc.World;
+
+/// <summary>A threshold on earned points, including credit from earlier goals and suppliers.</summary>
+public sealed record GuildRankGoal(string Entity, string RankId, int Target) : WorldGoal
+{
+    public int Points(WorldSnapshot w) => (int)w.Guild[Entity].Points.Min;
+}
 
 /// <summary>Guild events for ordinary activities, including work done as a supplier.
 /// Compiled from the same definitions as the Guild task picker. One instance per search.</summary>
@@ -57,6 +64,41 @@ public sealed partial class GuildProgress
         PlanRow row, IReadOnlyList<PlanRow> choices) =>
         Tracks(w, entity) ? _inputs.NextRecipe(w, entity, row, choices) : null;
 
+    // Estimate all thresholds reachable on this row. Overlapping tasks share
+    // the same actions. Reprice after each completion, level or setup change.
+    internal List<(double Hours, double Points)> Thresholds(WorldSnapshot w, string entity, PlanRow row)
+    {
+        var due = new List<(double Hours, double Points)>();
+        if (!Tracks(w, entity)) return due;
+        foreach (var rule in Rules(entity, row))
+        {
+            var work = rule.Work;
+            if (work.Left(w) <= 0 || work.Rate(row) is not (> 0 and var rate)) continue;
+            double hours;
+            if (work.Measure == GuildMeasure.Level)
+                hours = (ExperienceTable.XpForLevel((int)work.Max) - w.Xp.GetValueOrDefault(entity).Value) / rate;
+            else if (work.Measure == GuildMeasure.Technique)
+                hours = (MoreProgressReader.TechniqueXpFor((int)work.Max) - w.Techniques.GetValueOrDefault(work.Subject!).Value) / rate;
+            else if (work.Measure == GuildMeasure.Techniques)
+            {
+                // A course may train only a subset. Value the remaining
+                // techniques proportionally, without granting partial points.
+                if (row.Progress is null) continue;
+                foreach (var (id, xp) in work.Units!)
+                {
+                    double left = xp - w.Techniques.GetValueOrDefault(id).Value;
+                    if (left > 0 && row.Progress.GetValueOrDefault(id) is > 0 and var pace)
+                        due.Add((left / pace, rule.Points / work.Left(w)));
+                }
+                continue;
+            }
+            else hours = work.Left(w) / rate;
+            if (hours > 0 && double.IsFinite(hours)) due.Add((hours, rule.Points));
+        }
+        due.Sort();
+        return due;
+    }
+
     private (int Need, string Name)? NextRank(WorldSnapshot w, string entity)
     {
         if (!w.Guild.TryGetValue(entity, out var standing) || !_ranks.TryGetValue(entity, out var ranks)) return null;
@@ -92,7 +134,7 @@ public sealed partial class GuildProgress
         return null;
     }
 
-    internal WorldSnapshot Credit(WorldSnapshot before, WorldSnapshot w, string entity, PlanRow row, double hours, LootRolls.Batch? paid)
+    internal WorldSnapshot Credit(WorldSnapshot before, WorldSnapshot w, string entity, PlanRow row, double hours, LootRolls.Batch? paid, List<string>? completed = null)
     {
         var saved = w.GuildTasks;
         var stats = w.Statistics.ToBuilder();
@@ -145,6 +187,7 @@ public sealed partial class GuildProgress
         {
             var work = rule.Work;
             if (work.Read(w) < work.Max || work.Read(before) >= work.Max) continue;
+            completed?.Add(work.Id);
             earned += rule.Points;
             done++;
         }

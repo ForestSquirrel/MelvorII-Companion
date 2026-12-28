@@ -36,15 +36,15 @@ public sealed record ProductGoal(string Item, double Quantity, bool Gain = false
 
 /// <summary>Compare the time to finish the requested work, including only input shortfalls.</summary>
 public sealed class ProductionPolicy(Func<string, bool>? free = null, ProductGoal? product = null, GuildWork? work = null,
-    WorldGoal.Technique? technique = null) : IActivityPolicy
+    WorldGoal.Technique? technique = null, GuildRankGoal? rank = null, GuildProgress? guild = null) : IActivityPolicy
 {
     public PlanRow? Choose(Choice c)
     {
         double Rate(PlanRow row) => row.Unlocked && row.ActionsPerHour > 0
             ? product?.Rate(row, free) ?? technique?.Rate(row) ?? work?.Rate(row) ?? row.ActionsPerHour : 0;
-        double Price(PlanRow row, double rate, double fastest, out bool stockingHunt, bool firstAvailable = false, bool oneAction = false)
+        double Price(PlanRow row, double rate, double fastest, out bool stockingHunt, bool firstAvailable = false, bool oneAction = false, double? durationHours = null)
         {
-            double hours = oneAction || c.AmountLeft <= 0 ? 1 / row.ActionsPerHour : c.AmountLeft / rate;
+            double hours = durationHours ?? (oneAction || c.AmountLeft <= 0 ? 1 / row.ActionsPerHour : c.AmountLeft / rate);
             if (c.WholeActions) hours = Math.Ceiling(hours * row.ActionsPerHour - 1e-9) / row.ActionsPerHour;
             var hunt = oneAction ? null : c.HuntOrder?.Invoke(c, row, c.AmountLeft, fastest);
             stockingHunt = hunt?.Refill is not null;
@@ -74,6 +74,34 @@ public sealed class ProductionPolicy(Func<string, bool>? free = null, ProductGoa
                 if (total >= fastest) return double.PositiveInfinity;
             }
             return total;
+        }
+
+        if (rank is not null)
+        {
+            PlanRow? pick = null;
+            double unitCost = double.PositiveInfinity;
+            double need = rank.Target - rank.Points(c.World);
+            foreach (var row in c.Rows)
+            {
+                if (!row.Unlocked || row.ActionsPerHour <= 0) continue;
+                double points = 0;
+                foreach (var (hours, credit) in guild!.Thresholds(c.World, rank.Entity, row))
+                {
+                    points = Math.Min(need, points + credit);
+                    if (points > 0 && hours < unitCost * points)
+                    {
+                        double cost = Price(row, 1, unitCost * points, out _, durationHours: hours);
+                        if (cost < unitCost * points)
+                        {
+                            pick = row;
+                            unitCost = cost / points;
+                            if (ReferenceEquals(c.Supplying, row)) return row;
+                        }
+                    }
+                    if (points >= need) break;
+                }
+            }
+            return pick;
         }
 
         // Finish a supply chain before repricing other activities. Switching

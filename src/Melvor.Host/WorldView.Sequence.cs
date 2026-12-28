@@ -17,7 +17,7 @@ public sealed record WorldSequenceGoalDto(string Mode, string? Skill = null, int
     IReadOnlyDictionary<string, string>? Hunting = null, string? Enemy = null, string? Measure = null,
     int? MinHit = null, string? Style = null, string? Stance = null, bool? FightSupplies = null,
     IReadOnlyDictionary<string, string>? Sources = null, IReadOnlyDictionary<string, WorldFarmChoiceDto>? Farming = null,
-    IReadOnlyList<string>? Enemies = null, bool FastestXp = false)
+    IReadOnlyList<string>? Enemies = null, bool FastestXp = false, string? OpeningRow = null, string? RankId = null)
 {
     internal GoalSources? Resolved { get; init; }
 
@@ -28,8 +28,8 @@ public sealed record WorldSequenceGoalDto(string Mode, string? Skill = null, int
             ProtectLocked: list.ProtectLocked, Keep: list.Keep, Sources: Resolved?.Keys ?? list.Sources,
             GatherPlanting: list.GatherPlanting, RepairPastures: list.RepairPastures, GatherUpkeep: list.GatherUpkeep, Technique: Technique,
             TrainWith: TrainWith, TrainAt: TrainAt, Hunting: Hunting, Enemy: Enemy, Enemies: Enemies, Measure: Measure, FastestXp: FastestXp,
-            MinHit: MinHit, Style: Style, Stance: Stance, FightSupplies: FightSupplies ?? list.FightSupplies)
-            { PlotOrders = Resolved is null ? list.PlotOrders : Resolved.Plots, Prices = list.Prices };
+            MinHit: MinHit, Style: Style, Stance: Stance, FightSupplies: FightSupplies ?? list.FightSupplies, QuickPlan: list.QuickPlan)
+            { PlotOrders = Resolved is null ? list.PlotOrders : Resolved.Plots, Prices = list.Prices, OpeningRow = OpeningRow, RankId = RankId };
 }
 
 internal sealed partial class WorldView
@@ -110,7 +110,11 @@ internal sealed partial class WorldView
                 if (part.Note is not null || part.Combat is not null || part.Quantity is not null) return i;
                 if (part.Production is { } work)
                 {
-                    if (work.Sale is not null)
+                    if (work.RankId is not null)
+                    {
+                        if (w.Guild[EntityOf(part.Skill)!].Points.Min < work.Target) return i;
+                    }
+                    else if (work.Sale is not null)
                     {
                         if (Sold(w, i) < work.Target) return i;
                     }
@@ -161,6 +165,9 @@ internal sealed partial class WorldView
                     return new WorldTrackedGoalDto(part.Skill, part.SkillName, 0, 0, Note: part.Note);
                 if (part.Production is { } work)
                 {
+                    if (work.RankId is not null)
+                        return new WorldTrackedGoalDto(part.Skill, part.SkillName, 0, 0,
+                            work with { Done = w.Guild[EntityOf(part.Skill)!].Points.Min });
                     if (work.Technique is not null)
                         return new WorldTrackedGoalDto(part.Skill, part.SkillName, 0, 0, TechniqueProgress(work, w), part.SharedFor);
                     if (Skipped is not null && Skipped.TryGetValue(i, out var saved))
@@ -180,7 +187,7 @@ internal sealed partial class WorldView
     }
 
     private JobStatusDto<WorldPlanResultDto> StartSequence(SaveFile save, WorldSnapshot world, WorldPlanRequestDto request,
-        IReadOnlyDictionary<string, WorldItemSourceDto>? selected)
+        IReadOnlyDictionary<string, WorldItemSourceDto>? selected, Action<JobStatusDto<WorldPlanResultDto>, string?>? observe)
     {
         bool legacy = string.Equals(request.Mode, "goal", StringComparison.OrdinalIgnoreCase);
         if (request.SecondFight is not null || request.SecondTaskId is not null || request.TaskId is not null || request.MasterId is not null ||
@@ -215,6 +222,11 @@ internal sealed partial class WorldView
             throw new InvalidOperationException("Add a second goal to group shared supplies.");
         foreach (var goal in goals)
         {
+            if (goal.RankId is not null && goal.Mode != "guildrank")
+                throw new InvalidOperationException("Choose a Guild rank goal to set a rank.");
+            if (goal.OpeningRow is { } opening && (goal.Mode != "goal" || goal.Skill is null || !Keys.Contains(goal.Skill)
+                || string.IsNullOrWhiteSpace(opening) || goal.Rows is { } rows && !rows.Contains(opening)))
+                throw new InvalidOperationException("Choose an allowed starting activity for a non-combat level goal.");
             if (goal.Mode != "goal" && goal.FastestXp)
                 throw new InvalidOperationException("Choose a skill level to rank activities by XP per hour.");
             if (goal.Mode != "goal" && (goal.TrainWith is not null || goal.TrainAt is not null))
@@ -249,6 +261,10 @@ internal sealed partial class WorldView
                     Item: null, Quantity: null, Count: null, Technique: null } when LevelEntity(key) is not null:
                     ValidateTraining(key, goal.Rows, goal.FromScratch, goal.TrainWith, goal.FastestXp);
                     break;
+                case { Mode: "guildrank", Skill: { } skill, RankId: not null, TargetLevel: null, Item: null,
+                    Quantity: null, Count: null, Rows: null, FromScratch: false, Technique: null } when Keys.Contains(skill):
+                    RankInfo(world, goal.Request(request));
+                    break;
                 case { Mode: "technique" }:
                 case { Mode: "actions", TargetLevel: null, Item: null, Quantity: null, Technique: null }:
                 case { Mode: "item", TargetLevel: null, Skill: null, Rows: null, Count: null, Technique: null }:
@@ -267,13 +283,17 @@ internal sealed partial class WorldView
                 var result = Sequence(save, world, req, goals, legacy, report, cancel);
                 return new("", "done", goals.Length, goals.Length, 1, 0, true, null,
                     Identify(result, cancel) with { SearchMs = clock.Elapsed.TotalMilliseconds, ReservedBank = Reserved(world), Sources = selected });
-            }).Status();
+            }, observe: observe).Status();
     }
 
     private PlannedGoal PlanPart(SaveFile save, WorldSnapshot w, WorldPlanRequestDto req,
         Action<JobStatusDto<WorldPlanResultDto>> report, CancellationToken cancel,
         IEnumerable<WorldSequenceGoalDto> following, IReadOnlyDictionary<string, Flow>? held = null)
     {
+        if (req.Mode == "guildrank" && RankInfo(w, req) is { } rank && rank.Done >= rank.Target)
+            return new(new WorldPlanResultDto(req.Mode, req.Skill, Skills.Name(EntityOf(req.Skill!)!), Skills.Icon(EntityOf(req.Skill!)!),
+                null, null, null, 0, 0, 0, true, new WorldNextDto("done", "Rank already reached.", 0, ""),
+                [], [], [], [], null, null, null, null, w.Time.ToString("o"), 0, 0, false, Production: rank));
         if (req.Technique is not null && CompletedTechnique(w, req) is { } done) return new(done);
         if (req.Mode == "sell") return SalePreview(w, req, 0, cancel);
         bool item = req.Mode == "item";
@@ -294,7 +314,11 @@ internal sealed partial class WorldView
                 rates.PrepareTask(w, fight.Target, (phase, done, total) => report(new("", phase, done, total, 0, 0, false, null, null)), cancel);
             return CombatGoal(w, rates, UpgradeSources(rates, forLevels: false, guild: true), req, fight, null, null, report, cancel);
         }
-        var shop = UpgradeSources(rates, forLevels: true, guild: true, level: req.Mode == "goal" ? req : null);
+        // Keep the normal supply, activity and luck comparisons. Optional upgrade searches
+        // can multiply the work for every possible source of every item in a list.
+        IUpgradeSource shop = req.QuickPlan && !WorldCombat.IsTraining(req.Skill ?? "")
+            ? new AnyUpgrades()
+            : UpgradeSources(rates, forLevels: true, guild: true, level: req.Mode == "goal" ? req : null);
         return req.Mode == "goal" ? Goal(w, rates, shop, req, report, cancel)
             : Production(save, w, rates, shop, req, item, report, cancel, heldStock: held, following: following);
     }
@@ -525,6 +549,11 @@ internal sealed partial class WorldView
     private WorldPartDto NotRun(WorldPlanRequestDto req, WorldSnapshot world, double at)
     {
         const string reason = "An earlier goal is out of reach.";
+        if (req.Mode == "guildrank")
+        {
+            string entityId = EntityOf(req.Skill!)!;
+            return new(req.Skill!, Skills.Name(entityId), Skills.Icon(entityId), 0, 0, at, null, null, false, reason, RankInfo(world, req));
+        }
         if (req.Mode == "sell")
         {
             var item = lk.Ref("Item", req.Item!);

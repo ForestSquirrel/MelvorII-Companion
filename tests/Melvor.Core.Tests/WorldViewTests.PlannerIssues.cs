@@ -11,6 +11,89 @@ namespace Melvor.Core.Tests;
 public partial class WorldViewTests
 {
     [GameDataFact]
+    public void Fletching_comparison_plays_the_quoted_opening_then_resumes_automatic_training()
+    {
+        using var watch = SyntheticPlanner(out _, ListSave(62));
+        var (view, _) = Setup(out _, source: watch);
+        const string javelin = "MelvorBase:RuneJavelin";
+        var goal = new WorldSequenceGoalDto("goal", "fletching", 73);
+        var request = new WorldPlanRequestDto("sequence", Sequence: [goal], QuickPlan: true, CombatSuppliers: true);
+        var preview = new WorldView(view);
+        var original = Wait(preview, preview.StartPreview(request));
+        var quote = Assert.Single(original.BestWays, a => a.Id == javelin);
+        Assert.True(quote.Hours > 0, quote.Reason);
+        var selected = request with { Sequence = [goal with { OpeningRow = javelin }] };
+        var chosen = Wait(view, view.Start(selected));
+        Assert.True(chosen.Reached && chosen.Tracking, chosen.OutOfReach);
+        Assert.Equal(quote.Hours, chosen.BestHours);
+        Assert.Equal(quote.Hours!.Value, view.Track().PlanHours!.Value, 8);
+        Assert.Equal(0d, Assert.Single(chosen.BestWays, a => a.Id == javelin).VsPlanHours);
+        Assert.Null(Assert.Single(chosen.Parts!).LevelChoice);
+        var training = chosen.Stretches.Where(s => s.Work is { Skill: "fletching", SupplyItem: null }).ToList();
+        Assert.Equal(javelin, training.First().RowId);
+        Assert.Contains(training, s => s.RowId != javelin);
+        Assert.Throws<InvalidOperationException>(() => view.Start(request with
+        {
+            Sequence = [goal with { OpeningRow = javelin, Rows = ["MelvorBase:AdamantSpear"] }],
+        }));
+    }
+
+    [GameDataFact]
+    public void Quick_estimate_keeps_the_four_goals_in_order_without_replacing_following()
+    {
+        using var watch = SyntheticPlanner(out _, ListSave(66));
+        var (live, _) = Setup(out _, source: watch);
+        var original = Wait(live, live.Start(new("sequence", Sequence: [new("note", Text: "Keep following")])));
+        var preview = new WorldView(live);
+        var request = new WorldPlanRequestDto("sequence", Sequence: [
+            new("item", Item: "MelvorBase:MahoganyLog", Quantity: 1250),
+            new("item", Item: "MelvorBase:Cinder", Quantity: 60),
+            new("item", Item: "MelvorBase:AdamantiteBar", Quantity: 200),
+            new("goal", "astrology", 70),
+        ], QuickPlan: true, CombatSuppliers: true, ProtectLocked: true, GatherPlanting: true);
+        var result = Wait(preview, preview.StartPreview(request));
+        Assert.True(result.Reached, result.OutOfReach);
+        Assert.True(result.BestHours > 0);
+        Assert.Equal(4, result.Parts!.Count);
+        Assert.All(result.Parts, p => Assert.True(p.Upgrades is null or { Count: 0 }));
+        Assert.Equal(70, result.Parts[3].TargetLevel);
+        Assert.Contains(result.Parts[0].BestWays!, option => option.SourceKey?.StartsWith("row:woodcutting/", StringComparison.Ordinal) == true);
+        Assert.NotNull(original.TrackingId);
+        Assert.Equal(original.TrackingId, live.Track().TrackingId);
+    }
+
+    [GameDataFact]
+    public void Planner_and_item_uses_distinguish_retired_tools_from_purchased_upgrades()
+    {
+        const string axe = "MelvorBase:CopperAxe", head = "MelvorBase:CopperAxeHead", anvil = "MelvorBase:SteelAnvil";
+        var lk = new Lookups(TestEnv.Data, TestEnv.Index);
+        using var watch = SyntheticPlanner(out _, ListSave(66));
+        var world = WorldSnapshot.FromSave(watch.Current!, TestEnv.Data);
+        var shop = new ShopUpgrades(lk.Data);
+        var choices = shop.Available(world, "MelvorBase:Woodcutting");
+        Assert.DoesNotContain(choices, u => u.Id == axe);
+        var actual = Assert.Single(choices, u => u.Id == head);
+        Assert.Equal(15, actual.Items["MelvorBase:CopperBar"]);
+        Assert.Equal(1000, actual.Currencies["MelvorBase:GoldPieces"]);
+
+        using var data = new MemoryStream();
+        using var writer = new BinaryWriter(data);
+        writer.Write(new byte[11]); // Shop settings
+        writer.Write(2);
+        foreach (var id in new[] { head, anvil }) { writer.Write(1); writer.Write(id); }
+        using var purchased = SyntheticPlanner(out _, FormatTests.SyntheticSave(version: 34,
+            components: new Dictionary<string, IReadOnlyDictionary<string, byte[]>>
+            {
+                [ProgressReader.ShopEntity] = new Dictionary<string, byte[]> { ["Shop"] = data.ToArray() },
+            }));
+        var items = new ItemView(lk, purchased);
+        var copper = items.Detail("MelvorBase:CopperBar")!.Uses;
+        Assert.Contains(copper, e => e.Source.Id == axe && e.Unavailable != null && !e.Purchased);
+        Assert.Contains(copper, e => e.Source.Id == head && e.Purchased);
+        Assert.Contains(items.Detail("MelvorBase:SteelBar")!.Uses, e => e.Source.Id == anvil && e.Purchased);
+    }
+
+    [GameDataFact]
     public void Recipe_categories_gate_training_items_and_suppliers_until_their_own_major_node_is_unlocked()
     {
         const string ring = "MelvorBase:AstralSilverSapphireRing", amulet = "MelvorBase:AstralSilverSapphireAmulet";

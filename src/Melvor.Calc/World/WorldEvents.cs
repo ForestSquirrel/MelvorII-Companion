@@ -333,6 +333,7 @@ public abstract record WorldGoal
         { Work: { } task } => $"guild:{task.Id}",
         Xp x => $"xp:{x.Skill}",
         Technique t => $"technique:{t.Id}",
+        GuildRankGoal rank => $"rank:{rank.RankId}",
         TechniqueSet => "techniques",
         CombatLevelSet => "combat levels",
         Stock => "supplies",
@@ -388,6 +389,8 @@ public sealed record LoopOptions
     internal bool StockFirst { get; init; }
     /// <summary>Stock the full craft order before switching back, including intermediate recipes.</summary>
     internal bool GroupRefills { get; init; }
+    /// <summary>XP ranges of the selected recipes when replaying a grouped training plan.</summary>
+    internal IReadOnlyList<SupplyBatches.CraftOrder>? CraftOrders { get; init; }
     /// <summary>Gather through an incidental promotion. Its bonuses still begin at the earning action.</summary>
     internal bool GatherPastRank { get; init; }
     /// <summary>Credit activities and combat toward the player's Guild tasks.</summary>

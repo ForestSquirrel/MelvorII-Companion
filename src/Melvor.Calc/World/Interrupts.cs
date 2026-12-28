@@ -631,7 +631,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         // Keep the original tally for Project() until we rebase onto this save.
         var actions = goal is WorldGoal.Actions work ? Actions?.Observe(work, skillKey, rates, _base, obs) : null;
         bool ready = Equip is { } equip && !equip.Complete(w) && equip.Ready(w);
-        if (ready || (goal.Work is not null || goal is ProductGoal || WorldCombat.Entity(skillKey) is not null) && Met(w)
+        if (ready || (goal.Work is not null || goal is ProductGoal or GuildRankGoal || WorldCombat.Entity(skillKey) is not null) && Met(w)
             || goal is WorldGoal.Actions targetActions && actions?.Done >= targetActions.Count)
         {
             ConfirmRanks();
@@ -989,8 +989,8 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
         Searches++;
         // Compare from today's bank. An old order can be wrong after a
         // supply change. Only adopt the new policy if its plan wins.
-        var original = _search.Loop.GroupRefills
-            ? _search with { Loop = _search.Loop with { GroupRefills = false } } : _search;
+        var original = _search.Loop.GroupRefills || _search.Loop.CraftOrders is not null
+            ? _search with { Loop = _search.Loop with { GroupRefills = false, CraftOrders = null } } : _search;
         var target = Remaining(w);
         var plan = HorizonSearch.Solve(w, rates, upgrades, skillKey, target, policy, original);
         return SupplyBatches.Compare(plan, w, rates, upgrades, skillKey, target, policy, original);
@@ -1181,6 +1181,7 @@ public sealed class PlanTracker(IWorldRates rates, IUpgradeSource upgrades, stri
     private bool Met(WorldSnapshot w) => goal switch
     {
         { Work: { } task } => task.Left(w) <= 0,
+        GuildRankGoal rank => rank.Points(w) >= rank.Target,
         WorldGoal.Xp x => Value(w.Xp, x.Skill) >= x.Total,
         WorldGoal.Technique t => Value(w.Techniques, t.Id) >= t.Total,
         TechniqueSet set => set.RemainingXp(w) <= 0,

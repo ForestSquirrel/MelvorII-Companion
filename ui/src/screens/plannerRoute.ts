@@ -160,7 +160,7 @@ export function plannerRoute(request: WorldPlanRequest, result: WorldPlanResult,
     const title = titleOf(quote);
     return {
       index, number, goal, question, quote, title, inventory, waiting,
-      tabId: goal?.group ?? goal?.id ?? (number ? "goal-" + number : "shared-" + index),
+      tabId: goal?.id ?? (number ? "goal-" + number : "shared-" + index),
       hours: omit || quote.note ? 0 : active ? track?.planHours ?? undefined : quote.hours ?? undefined,
       rows: omit || waiting ? [] : replay?.stretches ?? rows[index],
       ledger: omit || waiting ? undefined : replay?.ledger ?? quote.ledger,

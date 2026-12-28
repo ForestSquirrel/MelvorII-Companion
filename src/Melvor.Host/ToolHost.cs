@@ -68,6 +68,23 @@ public static class ToolHost
     public static string DefaultSettingsPath(string cacheRoot) =>
         Path.Combine(Path.GetDirectoryName(Path.GetFullPath(cacheRoot))!, "settings.json");
 
+    internal static (ItemView, EnemyView, CalcView, Unlocks, CombatView, SimView, MasteryView, PlannerView)
+        CreatePlanner(Lookups lookups, SaveWatcher? watcher)
+    {
+        var view = new ItemView(lookups, watcher);
+        var enemies = new EnemyView(lookups, view);
+        var calc = new CalcView(lookups, watcher);
+        view.Calc = calc;
+        var unlocks = new Unlocks(lookups, watcher);
+        view.Unlocks = unlocks;
+        var combat = new CombatView(lookups, enemies, watcher);
+        var sim = new SimView(lookups, watcher, combat, enemies) { Calc = calc, Unlocks = unlocks };
+        calc.ToolbeltSlotsOf = sim.ToolbeltSlotDtos;
+        var mastery = new MasteryView(lookups, watcher, enemies);
+        var planner = new PlannerView(lookups, watcher, calc, view, sim, mastery, combat);
+        return (view, enemies, calc, unlocks, combat, sim, mastery, planner);
+    }
+
     public static WebApplication Build(ToolHostOptions o)
     {
         var settings = o.Paths?.Settings ?? new SettingsFile(o.SettingsPath ?? DefaultSettingsPath(o.CacheRoot));
@@ -91,24 +108,16 @@ public static class ToolHost
         var watcher = selection is null ? null : new SaveWatcher(selection.SelectedPath, o.SavePollInterval);
         var help = Help(settings);
         var lookups = new Lookups(data, index);
-        var view = new ItemView(lookups, watcher);
-        var enemies = new EnemyView(lookups, view);
+        var (view, enemies, calc, unlocks, combat, sim, mastery, planner) = CreatePlanner(lookups, watcher);
         var equipment = new EquipmentView(lookups, view, watcher);
-        var calc = new CalcView(lookups, watcher);
-        view.Calc = calc;
-        var unlocks = new Unlocks(lookups, watcher);
-        view.Unlocks = unlocks;
         equipment.Unlocks = unlocks;
         var quests = new QuestView(lookups, watcher) { Unlocks = unlocks };
-        var combat = new CombatView(lookups, enemies, watcher);
         var live = new LiveView(lookups, watcher) { Calc = calc, Combat = combat };
-        var sim = new SimView(lookups, watcher, combat, enemies) { Calc = calc, Unlocks = unlocks };
-        calc.ToolbeltSlotsOf = sim.ToolbeltSlotDtos;
         var food = new FoodView(lookups, watcher) { Calc = calc, Combat = combat, Items = view };
-        var mastery = new MasteryView(lookups, watcher, enemies);
         var astrology = new AstrologyView(lookups) { Calc = calc };
-        var planner = new PlannerView(lookups, watcher, calc, view, sim, mastery, combat);
-        var world = new WorldView(lookups, watcher, calc, planner, mastery, Path.Combine(Path.GetDirectoryName(Path.GetFullPath(settings.Path))!, "world-drift.jsonl"));
+        var diagnostics = new PlannerDiagnostics(o.AppVersion ?? "dev", versionLock.GameVersion);
+        var world = new WorldView(lookups, watcher, calc, planner, mastery, Path.Combine(Path.GetDirectoryName(Path.GetFullPath(settings.Path))!, "world-drift.jsonl"))
+            { Diagnostics = diagnostics };
         var updates = new UpdateChecker(o.UpdateHttp ?? UpdateChecker.CreateHttpClient(o.AppVersion ?? "dev"), o.AppVersion,
             canInstall: o.StartUpdate is not null, assetName: o.UpdateAsset,
             installMode: UpdateChecker.ModeInApp);
@@ -117,6 +126,7 @@ public static class ToolHost
         app.Lifetime.ApplicationStopping.Register(() => { watcher?.Dispose(); data.Dispose(); });
 
         var api = app.MapGroup("/api");
+        diagnostics.Map(api, watcher, o.PickFolder);
         MapHelp(api, help);
         MapPaths(api, o, o.GameDir);
         api.MapGet("/status", () => new SyncStatusDto(

@@ -11,8 +11,8 @@ import { GoalDot } from "./PlannerTabs";
 import { tabName } from "./plannerLogic";
 import { materialsOf, shoppingOf, timeOf, type PlannerRoute } from "./plannerRoute";
 
-export function PlannerOverview({ route, tabs, skills, ...tools }: RouteTools & {
-  route: PlannerRoute; tabs: PlanTab[]; skills: CalcSkill[];
+export function PlannerOverview({ route, tabs, skills, allSteps, setAllSteps, ...tools }: RouteTools & {
+  allSteps: boolean; setAllSteps: (on: boolean) => void; route: PlannerRoute; tabs: PlanTab[]; skills: CalcSkill[];
 }) {
   const { lookup } = useGameData();
   const { parts, result, remaining, shared } = route;
@@ -25,7 +25,11 @@ export function PlannerOverview({ route, tabs, skills, ...tools }: RouteTools & 
   const merge = result.merge;
   return <div className="planner-overview">
     <CombatLoadouts route={route} parts={route.active ? [route.active] : parts.filter(p => !p.done)} />
-    <div className="planner-pane-head"><h2 className="planner-pane-title">Overview</h2></div>
+    <div className="planner-pane-head"><h2 className="planner-pane-title">Overview</h2>
+      <button type="button" className="btn btn--small" data-help="planner.allSteps" aria-pressed={allSteps}
+        onClick={() => setAllSteps(!allSteps)}>{allSteps ? "Show summary" : "All steps"}</button>
+    </div>
+    {allSteps ? <RouteViews route={route} parts={parts} view="steps" {...tools} /> : <>
     <div className="planner-kpis" data-help="planner.summary">
       <div className="planner-kpi">
         <span className="planner-kpi-k">{remaining ? "Time left" : "Total time"}</span>
@@ -35,16 +39,16 @@ export function PlannerOverview({ route, tabs, skills, ...tools }: RouteTools & 
             (parts.some(p => p.truncated) ? " shown" : "")}</span>
       </div>
       <div className="planner-kpi">
-        <span className="planner-kpi-k">Targets</span>
+        <span className="planner-kpi-k">Goals</span>
         <span className="planner-kpi-v">{goals.length}</span>
         <span className="planner-kpi-sub">{goals.filter(p => p.done).length} complete
-          {completed.length > 0 && " · " + completed.length + " tabs set aside"}</span>
+          {completed.length > 0 && " · " + completed.length + " goals set aside"}</span>
       </div>
       <div className="planner-kpi">
         <span className="planner-kpi-k">Shared materials</span>
         <span className="planner-kpi-v">{common.length}</span>
         <span className="planner-kpi-sub">{shared > 0 ? duration(timeOf(parts.slice(0, shared))) + " of shared preparation"
-          : "Needed by multiple targets"}</span>
+          : "Needed by multiple goals"}</span>
       </div>
       <div className={"planner-kpi" + (shopping.length ? " planner-kpi--warn" : "")}>
         <span className="planner-kpi-k">Shopping list</span>
@@ -54,7 +58,7 @@ export function PlannerOverview({ route, tabs, skills, ...tools }: RouteTools & 
     </div>
     <section className="planner-card" data-help="planner.order">
       <div className="planner-card-head"><h3>Order &amp; time</h3>
-        <span className="planner-hint">Open a target for its steps, supplies and alternatives.</span>
+        <span className="planner-hint">Open a goal for its steps, supplies and alternatives.</span>
       </div>
       {parts.map(p => {
         const tab = tabs.find(t => t.id === p.tabId);
@@ -66,7 +70,6 @@ export function PlannerOverview({ route, tabs, skills, ...tools }: RouteTools & 
             <button type="button" className="planner-link" data-help="planner.link" onClick={() => tools.openPart(p)}>
               {p.number ? p.number + ". " : "Shared · "}{title}
             </button>
-            {tab && tab.goals.length > 1 && <span className="planner-hint">{p.title}</span>}
             {p.quote.sharedFor && <GoalLinks route={route} openPart={tools.openPart} numbers={p.quote.sharedFor} />}
           </div>
           <div className="planner-flat-track" aria-hidden="true"><span style={{ width: (total ? 100 * (p.hours ?? 0) / total : 0) + "%", background: color }} /></div>
@@ -92,5 +95,6 @@ export function PlannerOverview({ route, tabs, skills, ...tools }: RouteTools & 
     </details>)}
     {common.length > 0 && <SharedSupplies route={route} openPart={tools.openPart} />}
     <Materials route={route} parts={parts} openPart={tools.openPart} />
+    </>}
   </div>;
 }

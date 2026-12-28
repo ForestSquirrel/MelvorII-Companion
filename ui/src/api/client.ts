@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 import type {
   AstroConstellation,
+  DiagnosticRunList,
+  DiagnosticReview,
   AcquisitionNode,
   AreaInfo,
   TagInfo,
@@ -183,4 +185,43 @@ export const api = {
   restart: () => request<void>("/api/restart", { method: "POST" }),
   selectSave: (id: string) =>
     request<void>("/api/saves/selected", { method: "PUT", body: JSON.stringify({ id }) }),
+};
+
+// The desktop host uses a folder picker. Browser development returns a binary download.
+async function diagnosticPost(action: string, data: unknown) {
+  const response = await fetch("/api/diagnostics/" + action, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Companion-Review": "1" },
+    body: JSON.stringify(data),
+    cache: "no-store",
+    redirect: "error",
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => undefined);
+    throw new Error(body?.error ?? (response.status === 413 ? "Choose fewer files for this report." : "Diagnostics unavailable. Check the local connection."));
+  }
+  return response;
+}
+
+export const diagnostics = {
+  async runs(): Promise<DiagnosticRunList> {
+    return (await diagnosticPost("runs", {})).json();
+  },
+  async review(runId: string, includeSave: boolean): Promise<DiagnosticReview> {
+    return (await diagnosticPost("review", { runId: runId || null, includeSave })).json();
+  },
+  async export(files: DiagnosticReview["files"]): Promise<string | undefined> {
+    const response = await diagnosticPost("export", { files });
+    if (response.status === 204) return;
+    if (response.headers.get("content-type")?.startsWith("application/zip")) {
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(await response.blob());
+      link.download = "melvor-report.zip";
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+      return "Encrypted ZIP download requested.";
+    }
+    const { path } = await response.json();
+    return "Encrypted ZIP saved to " + path;
+  },
 };

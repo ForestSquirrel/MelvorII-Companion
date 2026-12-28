@@ -20,12 +20,20 @@ export function planningFrame(job: JobStatus<WorldPlanResult>) {
   return frame;
 }
 
-// Keep the landscape tied to the active goal even when the user inspects
-// another tab or the original estimate. Only a tracker can light the finish.
-export function followingFrame(track: WorldTrack, part?: RoutePart, activeAction?: string) {
+// Weight completed work by the original estimates. The remaining view zeroes
+// completed parts, and the tracker only reports hours left on the active goal.
+export function followingFrame(track: WorldTrack, part?: RoutePart, activeAction?: string, parts?: RoutePart[]) {
   const complete = track.status === "complete";
   const revision = [track.trackingId, track.saves, track.lastSave, track.status, part?.index].join("/");
-  const frame = base(track.trackingId + "/" + part?.index, revision, complete ? 1 : part?.fraction ?? 0);
+  const route = parts ?? (part ? [part] : []);
+  const weight = (p: RoutePart) => Math.max(0, p.quote.hours ?? 0);
+  const total = route.reduce((sum, p) => sum + weight(p), 0);
+  const before = route.reduce((sum, p) => p.done ? sum + (total ? weight(p) : 1) : sum, 0);
+  const hoursLeft = track.planHours;
+  const estimate = part && weight(part) > 0 && hoursLeft != null && !track.noteId
+    ? clamp(1 - hoursLeft / weight(part)) : part?.fraction ?? 0;
+  const progress = (before + estimate * (total && part ? weight(part) : 1)) / (total || route.length || 1);
+  const frame = base(track.trackingId ?? "following", revision, complete ? 1 : Math.min(.99, progress));
   if (complete) {
     frame.goalX = 1;
     return frame;
@@ -46,7 +54,8 @@ export function followingFrame(track: WorldTrack, part?: RoutePart, activeAction
     edges.push([plan[plan.length - 1], id]);
     plan.push(id);
   }
-  const more = rows.length > labels.length || track.remaining?.moreSteps || blocked || !part?.quote.reached;
+  const more = rows.length > labels.length || track.remaining?.moreSteps || blocked || !part?.quote.reached
+    || route.some(p => !p.done && !p.current);
   frame.goalX = 1 + Math.max(1, labels.length + (more ? 1 : 0));
 
   // A quoted alternative is only a first move. End its branch there instead
@@ -75,8 +84,9 @@ export function followingFrame(track: WorldTrack, part?: RoutePart, activeAction
   if (first?.kind === "run" && (!guide || guide.kind === "run") && activeAction
       && (action === activeAction || action.startsWith(activeAction + " ("))
       && (track.status === "on plan" || track.status === "ahead" || track.status === "behind")
-      && hours > 0 && Number.isFinite(hours) && part?.fraction != null) {
+      && hours > 0 && Number.isFinite(hours) && part && (part.fraction != null || total > 0)) {
     frame.interval = hours * 3600;
+    if (total > 0) frame.stepShare = Math.min(hours, weight(part) * (1 - estimate)) / total;
   }
   return frame;
 }

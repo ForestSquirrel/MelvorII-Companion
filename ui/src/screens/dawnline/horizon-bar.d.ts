@@ -19,6 +19,8 @@ export interface HorizonFrame {
   progress: number;
   /** Seconds for the current predicted step. Zero disables extrapolation. */
   interval: number;
+  /** Maximum share of the whole plan covered by the current timed action. */
+  stepShare?: number;
 }
 
 export class HorizonBar {

@@ -1,8 +1,15 @@
 // SPDX-License-Identifier: MIT
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { SkillPicker } from "./PlannerPickers";
+import { PlannerDeleteDialog } from "./PlannerDeleteDialog";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { setPlannerLayout, usePlannerLayout } from "../data/plannerLayout";
 import { Dawnline } from "./dawnline/Dawnline";
 import { followingFrame } from "./dawnline/frames";
-import type { RoutePart } from "./plannerRoute";
+import { activity, outputs, readyInputs, stepIcon, type RoutePart } from "./plannerRoute";
+import { ExploreRow, ExploreTable } from "./ExploreTable";
+import { Bill } from "./PlannerBill";
+import { ItemIcon } from "../components/ItemIcon";
+import { useGameData } from "../data/GameDataContext";
 import { api } from "../api/client";
 import { GoalsEditor, ReferenceSavings } from "./NextStepsGoals";
 import { SkillTaskHint, SkillTaskPicker, SkillTaskSummary } from "./NextStepsSkillTasks";
@@ -15,7 +22,7 @@ import { iconUrl } from "../api/icons";
 import type { EnemySummary, PlanLoadout, PlanQuantity, SlayerMeasure, WorldAlt, WorldFight,
   WorldCombatGoal, WorldCombatMeasure, WorldCombatRisk, WorldCombatStock, WorldCombatTiming, WorldFightRisk, WorldGuildTask, WorldHuntingStock, WorldLoot, WorldPairGoal, WorldPlanRequest, WorldPlanResult, WorldRefGoal, WorldResponse, WorldSequenceGoal, WorldSkillTask, WorldTrack } from "../api/types";
 import type { PlanItemLists } from "../data/planLists";
-import { newGoalId, usePlan, saveActivePlan } from "../data/planStore";
+import { newGoalId, planTabs, usePlan } from "../data/planStore";
 import { AppliedLists, ItemLists, ReservedStock } from "./NextStepsLists";
 import { AppliedSources, GoldReport, LootEnemies, PassiveReport, ShoppingList } from "./NextStepsSources";
 import { ChecklistInput, FightSupplyChoice, SequenceEditor, type QueuedGoal } from "./NextStepsSequence";
@@ -26,8 +33,9 @@ import { ObjectRefChip } from "../components/ObjectRefChip";
 import { IconPicker } from "../components/IconPicker";
 import { Select } from "../components/Select";
 import { useFetch } from "../data/useFetch";
-import { combatTitle, defaultFight, deletePlan, estimateOnly, fightSetup, requestFight, validFight, groupTitle, levelSuffix, LUCK_LEVELS, orderLabel, planDifferences, setupChanges, useLuck, useNamedPlans, techniqueGoal, validCount, type TechniqueChoice, type NamedPlan } from "../data/worldPlans";
-import { planHours as hrs } from "./plannerLogic";
+import { combatTitle, defaultFight, deletePlan, estimateOnly, fightSetup, requestFight, validFight, groupTitle, levelSuffix, LUCK_LEVELS, orderLabel, planDifferences, setupChanges, useLuck, useNamedPlans, techniqueGoal, validCount, type TechniqueChoice, type SavedPlan, type NamedPlan } from "../data/worldPlans";
+import type { CalcSkill } from "../api/types";
+import { materialCount, tabName, planHours as hrs, units as stepUnits } from "./plannerLogic";
 import { formatNumber, formatLevel, SKILL_CAP, VIRTUAL_CAP, formatLevelRange } from "../lib/format";
 import { guildOutlook, levelOutlook, NEAR_TERM_LEVELS, planOutlook, singleOutlook, type LevelRange } from "../data/worldOutlook";
 
@@ -81,8 +89,8 @@ function GuildPicker({ tasks, loading, value, onChange, first, paired, second }:
   tasks?: WorldGuildTask[]; loading: boolean; value?: string; onChange: (id?: string) => void; first?: string; paired?: boolean; second?: boolean;
 }) {
   const [skill, setSkill] = useState("");
-  const guilds = useMemo(() => [...new Map(tasks?.filter((t) => t.id !== first).map((t) => [t.skill.id, t.skill.name]))], [tasks, first]);
-  const selected = guilds.some(([id]) => id === skill) ? skill : "";
+  const guilds = useMemo(() => [...new Map(tasks?.filter(t => t.id !== first).map(t => [t.skill.id, t.skill])).values()], [tasks, first]);
+  const selected = guilds.some(g => g.id === skill) ? skill : "";
   const options = useMemo(() => {
     const group = (t: WorldGuildTask) => t.unavailable ? 2 : t.commonEnemies ? 0 : 1;
     return (tasks ?? [])
@@ -98,16 +106,16 @@ function GuildPicker({ tasks, loading, value, onChange, first, paired, second }:
   }, [tasks, selected, first]);
   return (
     <div className="next-guild">
-      <label className="field field--inline" data-help="next.guildSkill">
+      <div className="field field--inline" data-help="next.guildSkill">
         <span className="field-label">Guild</span>
-        <Select aria-label={second ? "Second Mastery Guild skill" : "Mastery Guild skill"} value={selected} onChange={(v) => {
-          setSkill(String(v));
-          onChange(undefined);
-        }}>
-          <option value="">All combat skills</option>
-          {guilds.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
-        </Select>
-      </label>
+        <IconPicker portal searchable options={guilds} value={selected} noneLabel="All combat skills"
+          label={second ? "Second Mastery Guild skill" : "Mastery Guild skill"}
+          onChange={id => {
+            if ((id ?? "") === selected) return;
+            setSkill(id ?? "");
+            onChange(undefined);
+          }} />
+      </div>
       <div className="field field--inline next-guild-task" data-help="next.guildTask">
         <span className="field-label">{second ? "Task 2" : paired ? "Task 1" : "Task"}</span>
         <IconPicker value={value} options={options} onChange={onChange} disabled={!options.length || (!!first && loading && !value)}
@@ -288,10 +296,10 @@ export function PlannerQuestions({ open, title, standalone, initialRequest: init
     (canList && then.some(g => g.mode === "kills" && g.measure === "kills")));
   const luckLabel = timedBoss ? "Boss kill chance" : mode === "skilltask" && skillGroup === "pets" ? "Pet chance"
     : !free && mode === "actions" && activity.skill === "hunting" && !then.length ? "Hunting supplies"
-    : killChance && canList && then.length ? (free ? "Times quoted" : "Time and supply targets")
-    : killChance ? (free ? "Fight time" : "Fight time and supplies") : "Times quoted";
+    : killChance && canList && then.length ? (free ? "Finish chance" : "Time and supply targets")
+    : killChance ? (free ? "Fight time" : "Fight time and supplies") : "Finish chance";
   const showSupplies = chooseSources && !free && !!(offerLoot || training || searchGear);
-  const usesSupplies = (kind: typeof mode, key?: string) => kind !== "note" && kind !== "sell" && (combatSuppliers
+  const usesSupplies = (kind: typeof mode | "guildrank", key?: string) => kind !== "note" && kind !== "sell" && (combatSuppliers
     || kind === "kills" || kind === "drops" || (kind === "goal" && !!key && !!combatSkill(key)));
   const overrideFirst = showSupplies && then.length && usesSupplies(mode, skill) ? firstSupplies : undefined;
   const overrideLater = (g: WorldSequenceGoal) => showSupplies && usesSupplies(g.mode, g.mode === "goal" ? g.skill : undefined);
@@ -396,10 +404,10 @@ export function PlannerQuestions({ open, title, standalone, initialRequest: init
         {!nodeTask && (!savedSetup || skillTask?.pet) && (timedBoss || killChance || mode === "goal" || mode === "item" || ((mode === "note" || mode === "sell") && !manualOnly) || mode === "skilltask" || (skilling && !free && (fight || activityGoal)) || mode === "slayer" || hasDrops) && (
           <label className="field field--inline" data-help="next.luck">
             <span className="field-label">{luckLabel}</span>
-            <Select value={luck} onChange={(v) => setLuck(v as typeof luck)} aria-label="Luck level">
+            <Select value={luck} onChange={(v) => setLuck(v as typeof luck)} aria-label={luckLabel}>
               {LUCK_LEVELS.map((l) => (
                 <option key={l.value} value={l.value}>
-                  {l.label}
+                  {l.label}<span className="chance-note"> · {l.hint}</span>
                 </option>
               ))}
             </Select>
@@ -430,9 +438,9 @@ export function PlannerQuestions({ open, title, standalone, initialRequest: init
             <ChecklistInput text={note} onChange={setNote} />
           ) : mode === "goal" ? (
             <>
-              <label className="field field--inline" data-help="next.skill">
+              <div className="field field--inline" data-help="next.skill">
                 <span className="field-label">Skill</span>
-                <Select
+                <SkillPicker skills={skills.value ?? []}
                   value={skill}
                   onChange={(v) => {
                     setTrainingChoice({});
@@ -442,18 +450,11 @@ export function PlannerQuestions({ open, title, standalone, initialRequest: init
                       setSlayerCount(undefined);
                       return;
                     }
-                    setSkill(String(v));
+                    setSkill(v);
                     setTarget(undefined);
                   }}
-                  aria-label="Skill"
-                >
-                  {(skills.value ?? []).map((s) => (
-                    <option key={s.key} value={s.key}>
-                      {`${s.name} (${formatLevel(s.level)})${s.combat ? " · combat" : ""}`}
-                    </option>
-                  ))}
-                </Select>
-              </label>
+                />
+              </div>
               <label className="field field--inline" data-help="next.target">
                 <span className="field-label">{goalLevel > SKILL_CAP ? "to virtual level" : "to level"}</span>
                 <input
@@ -874,7 +875,7 @@ function FightTime({ time }: { time: WorldCombatTiming }) {
         The plan shows {kills}. <strong>{drop.byKills} of {time.samples}</strong> replays got enough loot by then.
         {" "}Each replay ends on the kill that delivered the last item.
       </p>}
-      <table className="planner-table" aria-label={drop ? "Loot time replays" : "Kill time replays"}>
+      <ExploreTable label={drop ? "Loot time replays" : "Kill time replays"}>
         <thead><tr>
           <th scope="col">Fight only</th><th scope="col" className="num">Time</th>
           <th scope="col" className="num">Finished</th>
@@ -889,7 +890,7 @@ function FightTime({ time }: { time: WorldCombatTiming }) {
             {finish && <td className="num">{r.uninterrupted} of {time.samples}</td>}
           </tr>)}
         </tbody>
-      </table>
+      </ExploreTable>
       {finish && <p className="planner-hint">
         <strong>{finish.completed} of {time.samples}</strong> finished without dying{paid && " or running short of supplies"}.
         {finish.atLuckHours != null && finish.byFinish != null
@@ -1012,7 +1013,8 @@ function BossChances({ result }: { result: WorldPlanResult }) {
   </div>;
 }
 
-export function FightDetails({ fight, measure, goals, changes }: {
+export function FightDetails({ fight, measure, goals, changes, expanded }: {
+  expanded?: boolean;
   fight: WorldLoot | WorldFight; measure?: WorldCombatMeasure; goals?: WorldPairGoal[]; changes?: string[];
 }) {
   const amount = fightAmount;
@@ -1038,7 +1040,7 @@ export function FightDetails({ fight, measure, goals, changes }: {
   const kills = beforeKill ? `+${amount(beforeKill.xp)} ${beforeKill.skill.name} XP before the next kill`
     : `${amount(fight.kills)} ${dungeon ? "boss " : ""}${fight.kills === 1 ? "kill" : "kills"}`;
   return (
-    <details className="next-loot" data-help="next.loot">
+    <details className="next-loot" data-help="next.loot" open={expanded}>
       <summary>
         {!!changes?.length && <strong data-help="next.setupChange">Change setup</strong>}
         {perKill != null ? "This route" : "Expected"} {credits?.length ? credits.join(" · ") : <>{progress && `${progress} · `}{kills}</>}
@@ -1135,6 +1137,7 @@ export function PlanView({ request, result, since, onItems, enemies }: {
   enemies: EnemySummary[];
 }) {
   const { preview } = usePlan();
+  const { lookup } = useGameData();
   const goal = result.mode !== "advance";
   const onlyNotes = result.parts?.every(p => p.note);
   const manualOnly = result.parts?.every(p => p.note || p.production?.sale);
@@ -1154,6 +1157,7 @@ export function PlanView({ request, result, since, onItems, enemies }: {
   const firstChance = result.stretches.find((s) => s.production?.observationChance)?.production?.observationChance;
   const studyTarget = skillTask?.observationTask && result.confidence?.chances[0];
   const elapsed = study ? elapsedClock : hrs;
+  const withOutputs = result.stretches.some(s => outputs(s).length > 0);
   const directLoot = result.mode === "drops" || !!skillTask?.combatItem;
   const loot = directLoot || result.stretches.some((s) => s.loot);
   const outlook = result.lootForecast;
@@ -1605,12 +1609,12 @@ export function PlanView({ request, result, since, onItems, enemies }: {
             You may finish sooner or need more time.
           </p>}
           {byLuck && !outlook && !skillTask?.observationTask ? <p className="planner-hint">The estimate above includes all modeled outcomes. This table shows one route through them.</p> : null}
-          <table className="planner-table">
+          <ExploreTable label="Plan steps">
             <thead>
               <tr>
-                <th>From</th>
-                <th>To</th>
-                <th>Doing</th>
+                <th>Activity</th>
+                <th className="num">From</th>
+                <th className="num">To</th>
                 {slayer ? <>
                   <th className="num">Slayer XP / h</th>
                   <th className="num">Coins / h</th>
@@ -1618,16 +1622,44 @@ export function PlanView({ request, result, since, onItems, enemies }: {
                   <th>Levels</th>
                   <th className="num">XP / h</th>
                 </>}
+                {withOutputs && <th className="explore-outputs">Step output</th>}
               </tr>
             </thead>
             <tbody>
-              {result.stretches.map((s, i) => (
-                <tr key={`${skillTask?.id ?? ""}/${s.rowId ?? ""}/${i}`} className={s.online ? undefined : "next-away"}>
-                  <td className="num">{elapsed(s.from)}</td>
-                  <td className="num">{s.kind === "get" || s.kind === "equip" || s.kind === "manual" ? "" : elapsed(s.to)}</td>
-                  <td>
+              {result.stretches.map((s, i) => {
+                const icon = stepIcon(s, id => lookup(id, "Item")?.icon) ?? result.parts?.[(s.goalNumber ?? 1) - 1]?.skillIcon ?? result.skillIcon;
+                const duration = s.to - s.from;
+                const products = outputs(s);
+                const simple = !s.production && !s.loot && !s.fight;
+                const hasDetail = duration > 0 || !simple || s.meal || s.huntingStock || s.outside ||
+                  s.payment?.length || s.equipItems?.length || s.work?.inputs?.length || s.work?.outputs?.length;
+                const details = hasDetail ? <>
+                  {duration > 0 && <div className="wm-tools">
+                    <strong>Duration · {elapsed(duration)}</strong>
+                    {simple && stepUnits(s)}
+                    {s.groupRates?.length ? s.groupRates.map(g => <span key={g.skill}>
+                      +{formatNumber(Math.round(g.xpPerHour * duration))} {g.skill} XP
+                    </span>) : !s.fight && !s.loot && s.xpPerHour > 0 && <span>+{formatNumber(Math.round(s.xpPerHour * duration))} XP</span>}
+                  </div>}
+                  {(simple || s.outside) && <>
+                    {s.payment ? <div data-help="next.shopPayment"><Bill label="Pay" lines={s.payment} /></div>
+                      : <Bill label={s.equipItems ? "Equip" : "Have ready"} lines={readyInputs(s)} />}
+                    <Bill label={s.outside ? "Get separately" : "Yields"} lines={products} />
+                  </>}
+                  {s.meal?.food && (!s.production || s.meal.keepOne) && <div className="planner-hint" data-help="next.skillFood">
+                    {s.meal.keepOne ? "Keep one" : `About ${fightAmount(s.meal.quantity)} ×`} {s.meal.food.name}
+                  </div>}
+                  {s.production && !s.outside && <ProductionDetails step={s.production} hunting={!!s.huntingStock} unit={skillTask?.unit}
+                    technique={(s.goalNumber ? result.parts?.[s.goalNumber - 1]?.production : result.production)?.technique?.id} />}
+                  {s.huntingStock && <HuntingSupplies stock={s.huntingStock} />}
+                  {s.loot && <FightDetails expanded key={s.rowId} fight={s.loot} changes={gearChanges[i]} />}
+                  {s.fight && <FightDetails expanded key={s.rowId} fight={s.fight} measure={(s.goalNumber ? result.parts?.[s.goalNumber - 1]?.combat : result.combat)?.measure} goals={pairGoals} changes={gearChanges[i]} />}
+                </> : undefined;
+                const name = <>
+                  <ItemIcon icon={icon} name={activity(s)} size={22} />
+                  <span>
                     {s.goalNumber != null && result.stretches[i - 1]?.goalNumber !== s.goalNumber && (
-                      <div className="planner-hint" data-help="next.parts">{orderLabel(s.goalNumber, shared)}</div>
+                      <span className="calc-group" data-help="next.parts">{orderLabel(s.goalNumber, shared)}</span>
                     )}
                     {s.kind === "equip" ? <strong data-help="next.equipment">{s.name}</strong>
                       : s.kind === "manual" && s.goalNumber && result.parts?.[s.goalNumber - 1]?.production?.sale
@@ -1635,20 +1667,15 @@ export function PlanView({ request, result, since, onItems, enemies }: {
                       : s.kind === "manual" ? <strong data-help="next.passive">{s.name} · by hand</strong>
                       : s.kind === "wait" ? <span data-help="next.passive">{s.name}</span>
                       : skillTask?.nodeTask && s.kind === "get" ? <strong data-help="next.astrologyNodes">{s.name?.replace(/^unlock /, "Unlock ")}</strong>
-                      : s.kind === "idle" ? "nothing (stalled)" : s.name}
+                      : s.kind === "idle" ? "nothing (stalled)" : activity(s)}
                     {s.online ? "" : " · away"}
-                    {!!s.payment?.length && <div className="planner-hint" data-help="next.shopPayment">
-                      Pay {s.payment.map(p => `${formatNumber(p.quantity)} × ${p.item.name}`).join(", ")}
-                    </div>}
-                    {s.meal?.food && (!s.production || s.meal.keepOne) && <div className="planner-hint" data-help="next.skillFood">
-                      {s.meal.keepOne ? "Keep one" : `About ${fightAmount(s.meal.quantity)} ×`} {s.meal.food.name}
-                    </div>}
-                    {s.production && !s.outside && <ProductionDetails step={s.production} hunting={!!s.huntingStock} unit={skillTask?.unit}
-                      technique={(s.goalNumber ? result.parts?.[s.goalNumber - 1]?.production : result.production)?.technique?.id} />}
-                    {s.huntingStock && <HuntingSupplies stock={s.huntingStock} />}
-                    {s.loot && <FightDetails key={s.rowId} fight={s.loot} changes={gearChanges[i]} />}
-                    {s.fight && <FightDetails key={s.rowId} fight={s.fight} measure={(s.goalNumber ? result.parts?.[s.goalNumber - 1]?.combat : result.combat)?.measure} goals={pairGoals} changes={gearChanges[i]} />}
-                  </td>
+                  </span>
+                </>;
+                return <ExploreRow key={i} name={name} columns={withOutputs ? 6 : 5}
+                  label={`Step ${i + 1} · ${activity(s)}`} details={details}
+                  className={s.online ? undefined : "next-away"}>
+                  <td className="num">{elapsed(s.from)}</td>
+                  <td className="num">{s.kind === "get" || s.kind === "equip" || s.kind === "manual" ? "" : elapsed(s.to)}</td>
                   {slayer ? <SlayerRates step={s} /> : s.groupRates?.length ? <>
                     <td className="next-step-level">{s.groupRates.map(g => <div key={g.skill}>
                       {g.skill} {g.fromLevel === g.toLevel ? formatLevel(g.fromLevel) : formatLevelRange(g.fromLevel, g.toLevel)}
@@ -1660,20 +1687,30 @@ export function PlanView({ request, result, since, onItems, enemies }: {
                     <td className="next-step-level">{s.production?.techniqueCredit?.length ? "Agility " : s.rowId?.startsWith("enemy:") && "HP "}{s.kind === "get" || s.kind === "equip" || s.kind === "manual" || s.kind === "wait" ? "" : s.fromLevel === s.toLevel ? s.fromLevel : `${s.fromLevel} → ${s.toLevel}`}</td>
                     <td className="num">{s.kind === "run" ? formatNumber(Math.round(s.xpPerHour)) : ""}</td>
                   </>}
-                </tr>
-              ))}
+                  {withOutputs && <td className="explore-outputs">
+                    {products.slice(0, 3).map(({ item, quantity }, index) =>
+                      <span key={index} className="calc-extra" title={item.name}>
+                        <ItemIcon icon={item.icon} name={item.name} size={16} />{materialCount(quantity)}
+                      </span>)}
+                    {products.length > 3 && <span className="calc-more">+{products.length - 3}</span>}
+                  </td>}
+                </ExploreRow>;
+              })}
             </tbody>
-          </table>
+          </ExploreTable>
         </section>
       ) : null}
 
-      {goal && !slayer && !study && !journal && !passiveXp && !alreadyDone ? (
+      {result.parts && result.parts.length > 1 && <p className="planner-hint">
+        Open a goal in Plan to compare activities for that goal.{request.quickPlan && " Upgrade search was skipped. Enable Compare skilling upgrades in Plan options to include it."}
+      </p>}
+      {goal && !(result.parts && result.parts.length > 1) && !slayer && !study && !journal && !passiveXp && !alreadyDone ? (
         <div className="next-columns">
           <div data-help="next.bestWays">
             <AltTable title="Best ways" pet={!!pet} alts={result.bestWays} empty="No other activity moves this goal." />
           </div>
           <div data-help="next.upgrades">
-            <AltTable title="Next upgrades" pet={!!pet} alts={result.upgrades} empty="No upgrades to compare for this goal." />
+            <AltTable title="Next upgrades" pet={!!pet} alts={result.upgrades} empty={request.quickPlan && request.mode === "sequence" ? "Upgrade search skipped in Plan options." : "No upgrades to compare for this goal."} />
           </div>
         </div>
       ) : null}
@@ -1683,7 +1720,7 @@ export function PlanView({ request, result, since, onItems, enemies }: {
           <div className="planner-card-head">
             <h3>Skills for the next {hrs(result.horizonHours)}</h3>
           </div>
-          <table className="planner-table">
+          <ExploreTable label="Time saved by skill">
             <thead>
               <tr>
                 <th>Skill</th>
@@ -1694,38 +1731,23 @@ export function PlanView({ request, result, since, onItems, enemies }: {
             </thead>
             <tbody>
               {result.skills.map((s) => (
-                <tr key={s.skill}>
-                  <td>
-                    <img className="planner-step-icon" src={iconUrl(s.skillIcon)} alt="" /> {s.skillName}
-                  </td>
+                <ExploreRow key={s.skill} columns={4} label={s.skillName}
+                  name={<><ItemIcon icon={s.skillIcon} name={s.skillName} size={22} />{s.skillName}</>}
+                  details={s.why?.length ? s.why.map((choice, i) => <div key={i}>
+                    {elapsed(choice.atHours)} · {choice.what} · Saves {hrs(choice.savesHours)}
+                  </div>) : undefined}>
                   <td className="num">{hrs(s.savedHours)}</td>
                   <td className="num">{hrs(s.defaultSavedHours)}</td>
-                  <td>{s.next ?? "—"}</td>
-                </tr>
+                  <td className="explore-text">{s.next ?? "—"}</td>
+                </ExploreRow>
               ))}
             </tbody>
-          </table>
+          </ExploreTable>
         </section>
       ) : null}
 
     </>
   );
-}
-
-export function SavePlan({ initialName }: { initialName?: string }) {
-  const [luck] = useLuck();
-  const [name, setName] = useState(initialName ?? "");
-  const [saved, setSaved] = useState("");
-  return <form className="next-ask-row" data-help="next.save" onSubmit={e => {
-    e.preventDefault();
-    if (!name.trim()) return;
-    saveActivePlan(name.trim(), luck);
-    setSaved(name.trim());
-  }}>
-    <input className="input" placeholder="Name this plan" aria-label="Plan name" value={name} onChange={e => { setName(e.target.value); setSaved(""); }} />
-    <button type="submit" className="btn btn--small" disabled={!name.trim()}>Save plan</button>
-    {saved && <span className="planner-hint" role="status">Saved “{saved}”</span>}
-  </form>;
 }
 
 function Kpi({ k, v, sub }: { k: string; v: string; sub: string }) {
@@ -1738,83 +1760,117 @@ function Kpi({ k, v, sub }: { k: string; v: string; sub: string }) {
   );
 }
 
-export function AltTable({ title, alts, empty, pet, link }: { title: string; alts: WorldAlt[]; empty: string; pet?: boolean; link?: (a: WorldAlt) => ReactNode }) {
+export function AltTable({ title, alts, empty, pet, link, choose, firstSkill }: {
+  title: string; alts: WorldAlt[]; empty: string; pet?: boolean; firstSkill?: string;
+  link?: (a: WorldAlt) => ReactNode; choose?: (a: WorldAlt) => (() => void) | undefined;
+}) {
   const [all, setAll] = useState(false);
   // Keep the selected route visible even when its opening is below the first few rows.
-  const entries = alts.map(a => ({ a, jump: link?.(a) }));
-  const short = entries.filter(({ jump }, i) => i < 6 || jump);
-  const clipped = link && entries.length > short.length;
+  const entries = alts.map(a => {
+    const single = a.requirements?.length === 1 && a.requirements[0].quantity === 1 &&
+      (a.id.startsWith("gear:") || a.id.startsWith("toolbelt:")) && a.name.startsWith(a.requirements[0].item.name)
+      ? a.requirements[0].item : undefined;
+    const guild = a.id.startsWith("guild:") ? a.name.split(" · ") : [];
+    return { a, jump: link?.(a), select: choose?.(a), single, guild };
+  });
+  const activities = title === "Best ways";
+  const [unavailable, setUnavailable] = useState(false);
+  const blocked = activities ? [] : entries.filter(e => e.a.hours == null && !e.jump);
+  const ready = blocked.length ? entries.filter(e => e.a.hours != null || e.jump) : entries;
+  const short = ready.filter(({ jump }, i) => i < 6 || jump);
+  const clipped = ready.length > short.length;
+  const canChoose = entries.some(entry => entry.select);
+  const action = firstSkill ? "Use first" : "Set source";
+  const heading = firstSkill ? `First ${firstSkill} step`
+    : !activities ? "Upgrade options" : pet ? "Time to earn the XP" : "Time to reach the goal";
   return (
     <section className="planner-card">
       <div className="planner-card-head">
-        <h3>{title}</h3>
+        <h3>{heading}</h3>
         {clipped && <button className="planner-link" type="button" aria-expanded={all} data-help="planner.allOptions"
-          onClick={() => setAll(!all)}>{all ? "Show fewer" : "Show all " + entries.length}</button>}
+          onClick={() => setAll(!all)}>{all ? "Show fewer" : "Show all " + ready.length}</button>}
       </div>
+      {activities && (canChoose || alts.length > 1) && <div className="planner-hint">
+        {firstSkill ? "Supplies come first if needed. Later steps follow your training settings."
+          : canChoose ? "Set a source for this item and recalculate to see the updated plan."
+          : "The planner may switch activities later if your settings allow it."}
+      </div>}
+      {blocked.length > 0 && <button className="planner-link" type="button" aria-expanded={unavailable}
+        data-help="planner.unpriced" onClick={() => setUnavailable(!unavailable)}>
+        {unavailable ? "Hide" : "Show"} options without an estimate ({blocked.length})
+      </button>}
       {alts.length === 0 ? (
         <p className="empty-inline">{empty}</p>
-      ) : (
-        <table className="planner-table">
+      ) : !ready.length && !unavailable ? null : (
+        <ExploreTable label={heading}>
           <thead>
             <tr>
-              <th>{title === "Best ways" ? "Start with" : "Upgrade"}</th>
-              <th className="num">{pet ? "Time for XP" : "To the goal"}</th>
-              <th className="num">vs plan</th>
+              <th>{activities ? "Activity" : "Upgrade"}</th>
+              <th className="num">{firstSkill ? "Goal time" : activities ? "If used first" : pet ? "Time for XP" : "To the goal"}</th>
+              <th className="num">vs this goal</th>
+              {canChoose && <th className="wm-method" aria-label={action} />}
             </tr>
           </thead>
           <tbody>
-            {(clipped && !all ? short : entries).map(({ a, jump }, i) => (
-              <tr key={`${a.id}-${i}`} className={jump ? "wm-picked" : undefined}>
-                <td>
-                  {a.name} {jump}
-                  {a.savesHours != null && a.savesHours * 3600 >= 0.5 &&
-                    <div className="planner-pos">Saves {hrs(a.savesHours)} in this plan</div>}
-                  {!!a.requirements?.length && <details className="wm-requirements">
-                    <summary data-help="planner.requirements">Requirements ({a.requirements.length})</summary>
-                    {a.requirements.map(p => <div key={p.item.id}>
-                      <ObjectRefChip objectRef={p.item} /> × {formatNumber(p.quantity)}
-                    </div>)}
-                  </details>}
-                  {a.detourHours ? <span className="planner-hint"> · {hrs(a.detourHours)} detour</span> : null}
-                  {a.equipChance != null && a.hours != null && (
-                    <span className="planner-hint"> · {a.equipChance >= 1 - 1e-12
-                      ? "includes gathering gear"
-                      : a.equipChance <= 0 ? `reached the ${pet ? "XP target" : "level"} before equipping`
-                      : `${chance(a.equipChance)} chance to equip before reaching the ${pet ? "XP target" : "level"}`}</span>
-                  )}
-                  {a.reason ? <span className="planner-hint"> · {a.reason}</span> : null}
-                </td>
+            {(clipped && !all ? short : ready).concat(unavailable ? blocked : []).map(({ a, jump, select, single, guild }, i) => {
+              const hasDetail = guild.length > 1 || (!single && a.requirements?.length) || a.detourHours ||
+                (a.equipChance != null && a.hours != null) || (a.savesHours ?? 0) * 3600 >= .5;
+              const info = hasDetail ? <>
+                {guild.length > 1 && <div data-help="planner.guildWork">{guild.slice(1).join(" · ")}</div>}
+                {a.savesHours != null && a.savesHours * 3600 >= .5 &&
+                  <div className="planner-pos">Saves {hrs(a.savesHours)} in this plan</div>}
+                {!single && !!a.requirements?.length && <div data-help="planner.requirements">
+                  <Bill label="Requirements" lines={a.requirements} />
+                </div>}
+                {!!a.detourHours && <span>{hrs(a.detourHours)} detour</span>}
+                {a.equipChance != null && a.hours != null && <span>{a.equipChance >= 1 - 1e-12
+                  ? "Includes gathering gear"
+                  : a.equipChance <= 0 ? `Reached the ${pet ? "XP target" : "level"} before equipping`
+                  : `${chance(a.equipChance)} chance to equip before reaching the ${pet ? "XP target" : "level"}`}</span>}
+              </> : undefined;
+              return <ExploreRow key={a.id + "-" + i} label={a.name} className={jump ? "wm-picked" : ""}
+                columns={canChoose ? 4 : 3} details={single ? undefined : info}
+                name={single ? <><ObjectRefChip objectRef={single} />{a.name.slice(single.name.length)}</> : guild[0] ??
+                  (a.id.startsWith("gear:") && (a.requirements?.length ?? 0) > 1 && a.requirements!.every(q => a.name.includes(q.item.name))
+                    ? a.requirements![0].item.name + " + " + (a.requirements!.length - 1) + " more" : a.name)}
+                suffix={<>
+                  {single && info}
+                  {jump}
+                  {a.effect && <span className="planner-hint"> · {a.effect}</span>}
+                  {a.reason && <span className="planner-hint"> · {a.reason}</span>}
+                </>}>
                 <td className="num">{hrs(a.hours)}</td>
                 <td className="num">{signed(a.vsPlanHours)}</td>
-              </tr>
-            ))}
+                {canChoose && <td className="wm-method">
+                  {select && (firstSkill
+                    ? <button className="btn btn--small" type="button" data-help="planner.chooseOpening"
+                        aria-label={`Use first · ${a.name}`} onClick={select}>Use first</button>
+                    : <button className="btn btn--small" type="button" data-help="planner.chooseMethod"
+                        aria-label={`Set source · ${a.name}`} onClick={select}>Set source</button>)}
+                </td>}
+              </ExploreRow>;
+            })}
           </tbody>
-        </table>
+        </ExploreTable>
       )}
     </section>
   );
 }
 
 /** The active plan always shows its next instruction. Expand for save details. */
-export function TrackCard({ track, onItems, onRefresh, instruction, onCurrent, part, activeAction }: {
+export function TrackCard({ track, planName, onItems, onRefresh, instruction, onCurrent, part, parts, activeAction }: {
+  planName?: string;
   part?: RoutePart;
+  parts?: RoutePart[];
   activeAction?: string;
   track: WorldTrack; onItems: (targets: PlanQuantity[]) => void; onRefresh: () => void;
   onCurrent?: () => void;
   instruction?: WorldPlanResult["next"];
 }) {
-  const [expanded, setExpanded] = useState(false);
-  const scene = useMemo(() => followingFrame(track, part, activeAction), [track, part, activeAction]);
-  const observation = track.saves + "/" + track.lastSave;
-  const lastSave = useRef(observation);
-  const [notice, setNotice] = useState("");
-  useEffect(() => {
-    if (observation === lastSave.current) return;
-    lastSave.current = observation;
-    setNotice(track.switched ? "Save synced · Route changed" : track.replanned ? "Save synced · Replanned" : "Save synced");
-    const timeout = window.setTimeout(() => setNotice(""), 2600);
-    return () => window.clearTimeout(timeout);
-  }, [observation, track.switched, track.replanned]);
+  const { dawnline, progressOpen: expanded } = usePlannerLayout();
+  const summary = !expanded && dawnline !== "plan";
+  const scene = useMemo(() => followingFrame(track, part, activeAction, parts), [track, part, activeAction, parts]);
+  const measured = !!part && (part.fraction != null || (parts?.length ?? 0) > 1 || (track.planHours != null && !!part.quote.hours));
   const compact = !expanded;
   const [marking, setMarking] = useState(false);
   const [failure, setFailure] = useState<{ id: string; message: string }>();
@@ -1873,16 +1929,23 @@ export function TrackCard({ track, onItems, onRefresh, instruction, onCurrent, p
             ? `Off track · ${chance(track.reachedChance)} chance of ${work?.pet ? "earning the XP" : "reaching the goal"}`
             : "Off track · the plan no longer reaches the goal"
           : "On plan";
+  const next = step?.what ?? track.next ?? (waiting ? "Get a Slayer assignment" : needsSource ? track.why : guide?.what);
+  const title = complete && list ? goalCount === 1 ? "Goal" : `All ${goalCount} goals` : goal;
+  const alert = track.noteId ? "Checklist" : track.status === "off track" ? "Off track"
+    : track.switched ? "Route changed" : track.combatRisk?.deaths ? "Check risk" : undefined;
   return (
-    <section className={"planner-card next-track" + (compact ? " is-compact" : "")} data-help="next.track">
+    <section className={"planner-card next-track" + (compact ? " is-compact" : "") + (summary ? " is-summary" : "")} data-help="next.track">
       <div className="planner-card-head">
         <h3>
-          {complete ? "Completed" : "Following"} · {complete && list ? goalCount === 1 ? "Goal" : `All ${goalCount} goals` : goal}
-          {!complete && part?.fraction != null && <span className="dawnline-pct">{Math.floor(scene.progress * 100)}%</span>}
+          <span className="follow-title" title={summary && planName ? planName + " · " + title : title}>
+            {complete ? "Completed" : "Following"} · {summary && planName ? planName : title}
+          </span>
+          {!complete && measured && <span className="dawnline-pct">{Math.floor(scene.progress * 100)}%{!summary && " of plan"}</span>}
+          {summary && !complete && <span className="follow-next" title={next ?? title}>{next ?? title}</span>}
         </h3>
         <div className="planner-header-actions">
           <button type="button" className="btn btn--small" data-help="planner.live" aria-expanded={expanded}
-            onClick={() => setExpanded(!expanded)}>{expanded ? "Less" : "Progress"}</button>
+            onClick={() => setPlannerLayout({ progressOpen: !expanded })}>{expanded ? "Less" : summary && alert ? alert + " · Progress" : "Progress"}</button>
           {onCurrent && <button type="button" className="btn btn--small" data-help="planner.current" onClick={onCurrent}>
             View current goal
           </button>}
@@ -1891,9 +1954,9 @@ export function TrackCard({ track, onItems, onRefresh, instruction, onCurrent, p
           </button>
         </div>
       </div>
-      <div className="next-do">
+      {!summary && <div className="next-do">
         <div className="next-do-k">{complete ? "Result" : "Do this next"}</div>
-        <div className="next-do-v">{complete ? list ? "All goals reached" : work?.trackingNote ? "Estimated target reached" : "Goal reached" : step?.what ?? track.next ?? (waiting ? "Get a Slayer assignment" : needsSource ? track.why : guide?.what ?? "—")}</div>
+        <div className="next-do-v">{complete ? list ? "All goals reached" : work?.trackingNote ? "Estimated target reached" : "Goal reached" : next ?? "—"}</div>
         {track.noteId && <>
           <button type="button" className="btn btn--primary btn--small" data-help="next.noteDone"
             disabled={marking} onClick={() => void markDone(track.noteId!)}>
@@ -1915,19 +1978,16 @@ export function TrackCard({ track, onItems, onRefresh, instruction, onCurrent, p
           {track.saves} {track.saves === 1 ? "save" : "saves"} checked
           {track.driftEntries > 0 ? ` · ${track.driftEntries} drift lines logged` : ""}
         </div>
-      </div>
-      <div className="dawnline-wrap" data-help="planner.followScene">
-        <Dawnline frame={scene} expanded={expanded} label={complete ? "Plan complete" : "Current goal · " + goal}
-          measured={complete || part?.fraction != null} />
-        {notice && <span role="status" className="dawnline-sync">{notice}</span>}
-      </div>
+      </div>}
+      {dawnline !== "off" && <Dawnline frame={scene} expanded={expanded} backdrop={dawnline === "topbar"}
+        label={complete ? "Plan complete" : "Plan progress · " + goal} measured={complete || measured} />}
       {!compact && !complete && track.saves > 0 && track.responses?.length ? (
         <div data-help="next.trackedDrops">
           <div className="planner-hint">Watched drops from the latest save</div>
           <DropAdvice responses={track.responses} />
         </div>
       ) : null}
-      {track.interrupts.length > 0 ? (
+      {!compact && track.interrupts.length > 0 ? (
         <ul className="next-list">
           {track.interrupts.map((i, k) => (
             <li key={k} className={`next-int next-int--${i.kind.toLowerCase()}`}>
@@ -1939,7 +1999,7 @@ export function TrackCard({ track, onItems, onRefresh, instruction, onCurrent, p
       ) : !compact && track.saves > 0 && !track.noteId && !needsSource && !work?.sale && !track.switched ? (
         <p className="planner-hint">The last save matched the plan.</p>
       ) : null}
-      {track.why && !needsSource && (!compact || track.switched) && <p className="planner-hint"><strong>{track.switched ? "Changed course" : "Kept the plan"}</strong> · {track.why}</p>}
+      {track.why && !needsSource && !compact && <p className="planner-hint"><strong>{track.switched ? "Changed course" : "Kept the plan"}</strong> · {track.why}</p>}
       {!compact && (list || work || goals || track.reservedBank || track.gold || track.shopping?.length || track.passive?.length ||
         track.slayer || track.combatTiming || track.combatStock || track.huntingStock || track.combatLoot || fight) ?
         <details className="wm-follow-details" open>
@@ -2012,47 +2072,78 @@ const KIND: Record<string, string> = {
   Drift: "Off the numbers:",
 };
 
-/** Saved plans: open one, delete it, or compare two side by side with where they differ. */
-export function NamedPlans({ onOpen }: { onOpen: (p: NamedPlan) => void }) {
+function SavedDetails({ plan, skills }: { plan: SavedPlan; skills: CalcSkill[] }) {
+  const { lookup } = useGameData();
+  const { request, editor, result } = plan;
+  const parts = result?.parts?.filter(p => !p.sharedFor?.length);
+  let index = 0;
+  return <div className="wm-stack">
+    {editor ? <ol className="saved-goals">
+      {planTabs(editor.goals, editor.meta).map(tab => {
+        const part = !tab.meta.done && parts?.[index++];
+        return <li key={tab.id}>{tabName(tab, skills, lookup)}
+          {tab.meta.done ? " · Set aside" : part && part.hours != null ? " · " + hrs(part.hours) : null}</li>;
+      })}
+    </ol> : result && <strong>{planTitle(result)}</strong>}
+    {editor && <span>Best loadout {editor.alwaysBestLoadout ? "on" : "off"} · Skilling upgrades {editor.rules.quickPlan ? "off" : "on"}</span>}
+    {result ? <>
+      {result.next && <span>First step · {result.next.what}</span>}
+      {result.outOfReach && <span>{result.outOfReach}</span>}
+      <span className="planner-hint">{result.stretches.length} steps · Estimate from {new Date(result.snapshotTime).toLocaleString()}</span>
+    </> : <span className="planner-hint">Goals and settings saved. Load this plan to calculate an estimate.</span>}
+    {request.combatSuppliers && <span className="planner-hint">Fights can supply missing materials.</span>}
+  </div>;
+}
+
+export function NamedPlans({ onOpen, skills }: { onOpen: (p: SavedPlan) => void; skills: CalcSkill[] }) {
   const plans = useNamedPlans();
+  const [deleting, setDeleting] = useState<SavedPlan>();
   const [a, setA] = useState<string>();
   const [b, setB] = useState<string>();
-  const pa = plans.find((p) => p.name === a);
-  const pb = plans.find((p) => p.name === b);
+  const [error, setError] = useState(false);
+  const estimated = plans.filter((p): p is NamedPlan => !!p.result);
+  const pa = estimated.find(p => p.name === a);
+  const pb = estimated.find(p => p.name === b);
   const diff = useMemo(() => (pa && pb ? planDifferences(pa, pb) : []), [pa, pb]);
-  if (plans.length === 0) return null;
+  if (!plans.length) return <p className="planner-hint">No saved plans yet. Add a goal and choose Save plan above.</p>;
   return (
-    <section className="planner-card" data-help="next.plans">
-      <div className="planner-card-head">
-        <h3>Saved plans</h3>
-      </div>
-      <table className="planner-table">
+    <section className="planner-card saved-plans" data-help="next.plans">
+      {deleting && <PlannerDeleteDialog action="Delete plan" cancel={() => setDeleting(undefined)}
+        confirm={() => {
+          setDeleting(undefined);
+          if (!deletePlan(deleting.name)) return setError(true);
+          setError(false);
+          if (a === deleting.name) setA(undefined);
+          if (b === deleting.name) setB(undefined);
+        }}>
+        Delete the saved copy of <strong>{deleting.name}</strong>? Your open goals and drafts stay in the Planner.
+      </PlannerDeleteDialog>}
+      {error && <p role="alert">Couldn’t delete this plan. Check local storage.</p>}
+      <ExploreTable label="Saved plans">
+        <thead><tr><th>Plan</th><th className="num">Goals</th><th className="num">Estimate</th>
+          <th className="saved-date">Saved</th><th aria-label="Actions" /></tr></thead>
         <tbody>
-          {plans.map((p) => (
-            <tr key={p.name}>
-              <td>{p.name}</td>
-              <td>{planTitle(p.result)}</td>
-              <td className="num">{p.result.mode === "advance" ? `saves ${hrs(p.result.bestHours)}` : hrs(p.result.bestHours)}</td>
-              <td className="planner-hint">{new Date(p.savedAt).toLocaleString()}</td>
-              <td>
-                <button type="button" className="btn btn--small" data-help="planner.openPlan" onClick={() => onOpen(p)}>
-                  Open
-                </button>
-                <button type="button" className="btn btn--ghost btn--small" onClick={() => deletePlan(p.name)}>
-                  Delete
-                </button>
+          {plans.slice().reverse().map(p => (
+            <ExploreRow key={p.name} name={p.name} label={p.name} columns={5} details={<SavedDetails plan={p} skills={skills} />}>
+              <td className="num">{p.editor?.goals.length ?? p.request.sequence?.length ?? 1}</td>
+              <td className="num">{!p.result ? "Not calculated" : p.result.mode === "advance" ? "Saves " + hrs(p.result.bestHours)
+                : !p.result.reached ? "Blocked" : hrs(p.result.bestHours)}</td>
+              <td className="saved-date">{new Date(p.savedAt).toLocaleString()}</td>
+              <td className="saved-actions">
+                <button type="button" className="btn btn--small" data-help="planner.openPlan" onClick={() => onOpen(p)}>Load</button>
+                <button type="button" className="btn btn--ghost btn--small" data-help="planner.deletePlan" onClick={() => setDeleting(p)}>Delete</button>
               </td>
-            </tr>
+            </ExploreRow>
           ))}
         </tbody>
-      </table>
-      {plans.length >= 2 ? (
+      </ExploreTable>
+      {estimated.length >= 2 ? (
         <div className="next-compare" data-help="next.compare">
           <div className="next-ask-row">
             <span className="field-label">Compare</span>
             <Select value={a ?? ""} onChange={(v) => setA(String(v))} aria-label="First plan">
               <option value="">—</option>
-              {plans.map((p) => (
+              {estimated.map((p) => (
                 <option key={p.name} value={p.name}>
                   {p.name}
                 </option>
@@ -2061,14 +2152,14 @@ export function NamedPlans({ onOpen }: { onOpen: (p: NamedPlan) => void }) {
             <span className="field-label">with</span>
             <Select value={b ?? ""} onChange={(v) => setB(String(v))} aria-label="Second plan">
               <option value="">—</option>
-              {plans.map((p) => (
+              {estimated.map((p) => (
                 <option key={p.name} value={p.name}>
                   {p.name}
                 </option>
               ))}
             </Select>
           </div>
-          {pa && pb ? (
+          {pa && pb && pa !== pb ? (
             <>
               <div className="next-columns">
                 {[pa, pb].map((p) => (

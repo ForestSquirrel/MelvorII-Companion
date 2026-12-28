@@ -160,6 +160,7 @@ export type EdgeRole =
 
 /** One reverse-index edge: `source` relates to `target` with `role`. */
 export interface IndexEdge {
+  purchased?: boolean;
   role: EdgeRole;
   source: ObjectRef;
   target: ObjectRef;
@@ -705,6 +706,7 @@ export interface CalcSurvival {
 }
 
 export interface CalcSkill {
+  guildSkill?: string;
   key: string;
   name: string;
   icon: IconPath;
@@ -1709,10 +1711,15 @@ export interface HelpOverride {
  */
 export interface PlanGoal {
   id: string;
-  kind: "level" | "action" | "item" | "combat" | "kill" | "technique" | "note" | "drops" | "sell";
+  rankId?: string;
+  rankName?: string;
+  kind: "guildrank" | "level" | "action" | "item" | "combat" | "kill" | "technique" | "note" | "drops" | "sell";
   skill?: string;
   target?: number;
   method?: "fastest" | "selfsufficient" | "chosen";
+  /** One training decision after any required preparation. Later steps still follow method. */
+  openingRow?: string;
+  openingName?: string;
   rows?: string[];
   rowId?: string;
   rowName?: string;
@@ -1853,6 +1860,8 @@ export interface TrainingSelection {
 }
 
 export interface WorldPlanRequest {
+  /** Skip optional skilling upgrades in ordered plans. */
+  quickPlan?: boolean;
   mode: "goal" | "advance" | "kills" | "task" | "skilltask" | "drops" | "slayer" | "actions" | "technique" | "item" | "sequence";
   /** All goals in order, including the first. Preferences apply to the entire sequence. */
   sequence?: WorldSequenceGoal[];
@@ -2072,8 +2081,9 @@ export type WorldSequenceGoal = WorldGoalSources & { fightSupplies?: boolean } &
   | ({ mode: "kills" } & WorldEnemyRequest)
   | { mode: "drops"; item: string; quantity: number }
   | ({ hunting?: Record<string, string> } & (
-    | { mode: "goal"; skill: string; targetLevel: number; rows?: string[]; fromScratch?: boolean; fastestXp?: boolean; trainWith?: string[]; trainAt?: TrainingSelection }
+    | { mode: "goal"; skill: string; targetLevel: number; rows?: string[]; openingRow?: string; fromScratch?: boolean; fastestXp?: boolean; trainWith?: string[]; trainAt?: TrainingSelection }
     | { mode: "item"; item: string; quantity: number; fromScratch?: boolean }
+    | { mode: "guildrank"; skill: string; rankId: string }
     | { mode: "technique"; technique: string; targetLevel: number; fromScratch?: boolean }
     | { mode: "actions"; skill: string; rows: string[]; count: number; fromScratch?: boolean }
   ))
@@ -2189,6 +2199,7 @@ export interface WorldSkillTask {
 }
 
 export interface WorldProduction {
+  rankId?: string;
   name: string;
   /** Sale progress counts copies sold since the list began. Available excludes equipped and protected copies. */
   sale?: { unitGp: number; available: number; locked: boolean };
@@ -2247,6 +2258,7 @@ export interface WorldLedger {
 }
 
 export interface WorldStretch {
+  rankCredits?: { taskId: string; label: string; points: number }[];
   /** Recipe or purchase artwork. Fights carry their enemy icon in work. */
   actionIcon?: IconPath;
   work?: {
@@ -2429,6 +2441,8 @@ export interface WorldChoice {
 
 /** Another first move: its time to the goal and against the plan's, or why it is not an option. */
 export interface WorldAlt {
+  sourceKey?: string;
+  effect?: string;
   variant?: string;
   requirements?: PlanQuantity[];
   /** Improvement measured by removing the chosen upgrade from this route. */
@@ -2660,3 +2674,16 @@ export interface WorldTrack {
   driftEntries: number;
   driftLog?: string;
 }
+
+export type DiagnosticRunList = {
+  hasSave: boolean;
+  runs: { id: string; subject: string; startedUtc: string; preview: boolean; state: string; elapsedMs: number }[];
+};
+
+export type DiagnosticReview = {
+  /** Exact file contents, UTF-8 text except for save.bin which is Base64. */
+  files: Record<string, string>;
+  /** Local inspection views. Neither is included in the exported archive. */
+  savePreview?: string;
+  components?: string;
+};

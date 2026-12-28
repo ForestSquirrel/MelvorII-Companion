@@ -9,7 +9,13 @@ const { worldGoal, plannerRequest, defaultRules, resolvePlotChoices } = await lo
 const { plannerRoute, materialsOf, readyInputs, timeOf, shoppingOf, xpOf, stepIcon, stepProduct } = await load("screens/plannerRoute.ts");
 const { supplyTree } = await load("screens/plannerSupply.ts");
 const { planningFrame, followingFrame } = await load("screens/dawnline/frames.ts");
-const { capturePlan, planSignature, recoverPlan } = await load("data/planDocument.ts");
+const { HorizonBar } = await load("screens/dawnline/horizon-bar.js");
+const { capturePlan, planSignature, recoverPlan, separateGoals } = await load("data/planDocument.ts");
+
+const { nextPlanName } = await load("data/worldPlans.ts");
+assert.equal(nextPlanName([]), "Plan 1");
+assert.equal(nextPlanName([{ name: "PvM" }, { name: "Training plan 4" }]), "Plan 1");
+assert.equal(nextPlanName([{ name: "pLAn 10" }, { name: "Plan 2" }]), "Plan 11");
 
 const item = { id: "ore", type: "Item", name: "Ore" };
 const goals = [
@@ -40,13 +46,23 @@ assert.equal(plan.loadout.prayers, "none");
 
 // Named plans retain tab identity and settings, even when a completed
 // tab was left out of the world model request.
-const meta = { group: { title: "Bars" }, c: { done: true } };
+const meta = { group: { name: "Bars", color: "red", fightSupplies: false }, c: { done: true } };
 const document = capturePlan({ ...plan, goals, meta, tab: "group", result: { trackingId: 12 } }, "Practical");
 assert.deepEqual(document.meta, meta);
 assert.deepEqual(document.goals, goals);
 assert.equal(document.tab, "group");
 assert.equal(document.luck, "Practical");
 assert.ok(!("result" in document));
+const split = separateGoals(document);
+assert.equal(split.tab, "a");
+assert.equal(split.meta.b.name, "Bars 2");
+assert.equal(split.meta.a.fightSupplies, false);
+assert.equal(split.meta.b.color, "red");
+assert.equal(split.meta.c.done, true);
+assert.equal(planSignature(split), planSignature(document));
+assert.equal(separateGoals(split), split);
+assert.equal(req.quickPlan, true);
+assert.equal(plannerRequest(goals, { ...plan, rules: { ...defaultRules, quickPlan: false } }, "Practical").quickPlan, false);
 let n = 0;
 const nextId = () => String(++n);
 const legacy = recoverPlan(req, nextId);
@@ -55,6 +71,13 @@ assert.notEqual(planSignature(legacy), planSignature({ ...legacy, luck: "Cautiou
 assert.deepEqual(legacy.goals.map(g => g.id), ["1", "2", "3"]);
 assert.deepEqual(plannerRequest(legacy.goals, legacy, legacy.luck).sequence, req.sequence);
 const fixed = recoverPlan(trained, nextId);
+const fletching = { kind: "level", skill: "fletching", target: 73, method: "selfsufficient", openingRow: "MelvorBase:RuneJavelin" };
+const opening = plannerRequest([fletching], plan, "Practical");
+assert.equal(opening.sequence[0].openingRow, fletching.openingRow);
+assert.equal(opening.sequence[0].rows, undefined);
+assert.deepEqual(worldGoal(recoverPlan(opening, nextId).goals[0]), opening.sequence[0]);
+const allowed = [fletching.openingRow, "MelvorBase:AdamantSpear"];
+assert.deepEqual(worldGoal({ ...fletching, method: "chosen", rows: allowed }).rows, allowed);
 assert.deepEqual(worldGoal(fixed.goals[0]), trained.sequence[0]);
 assert.deepEqual(recoverPlan({ mode: "kills", enemy: "cow", kills: 12 }, nextId).goals[0].enemies, ["cow"]);
 const trades = [{ mode: "drops", item: "bone", quantity: 3 }, { mode: "sell", item: "bone", quantity: 2 }];
@@ -101,7 +124,8 @@ const result = {
 const now = { tracking: true, status: "on plan", trackingId: "latest", saves: 1, planHours: 1,
   sequence: { position: 3, goals: [] }, remaining: { ledger: ledger(1, mat(2, 0, 2)), stretches: [{ name: "Last craft" }] } };
 const original = plannerRoute(req, result, goals, now, true);
-assert.equal(original.parts[1].tabId, "group");
+assert.equal(original.parts[1].tabId, "a");
+assert.equal(original.parts[2].tabId, "b");
 assert.equal(original.parts[2].goal.id, "b");
 assert.equal(original.parts[0].number, undefined);
 assert.equal(original.parts[2].rows.length, 2);
@@ -125,15 +149,41 @@ assert.equal(timeOf(other.parts), 6);
 const done = plannerRoute(req, result, goals, { ...now, status: "complete", remaining: undefined });
 assert.equal(timeOf(done.parts), 0);
 
-// Dawnline follows the live goal even while inspecting the original estimate.
+// Dawnline's light spans the whole plan even when viewing the original estimate.
 const search = planningFrame({ jobId: "plan", phase: "searching", fraction: .4 });
 assert.equal(search.progress, .4);
 assert.equal(search.edges.length, 0);
 assert.equal(planningFrame({ fraction: NaN }).progress, 0);
-const scene = followingFrame(now, original.active);
+const scene = followingFrame(now, original.active, undefined, original.parts);
 assert.equal(scene.nodes.find(n => n.id === scene.plan[1]).label, "Last craft");
-assert.equal(scene.progress, original.active.fraction);
+assert.equal(scene.progress, 5 / 6);
+assert.equal(followingFrame(now, remaining.active, undefined, remaining.parts).progress, scene.progress);
+const atGoal = (position, planHours, quotes = result.parts) => {
+  const saved = { ...now, sequence: { position, goals: quotes.map(() => ({ level: 62 })) }, planHours };
+  const route = plannerRoute(req, { ...result, parts: quotes }, goals, saved);
+  return followingFrame(saved, route.active, undefined, route.parts);
+};
+const handoff = atGoal(2, 1);
+assert.equal(handoff.progress, 2 / 6);
+assert.equal(handoff.goal, scene.goal);
+assert.notEqual(handoff.revision, scene.revision);
+assert.equal(atGoal(3, 3).progress, .5);
+assert.equal(atGoal(3, 9).progress, .5);
+assert.equal(atGoal(1, 1.5, [{ ...result.parts[0], fromLevel: 62, targetLevel: 63 }]).progress, .25);
+assert.equal(atGoal(2, undefined, [result.parts[3], result.parts[3]]).progress, .5);
+assert.ok(atGoal(4, 0).progress < 1);
 assert.notEqual(scene.revision, followingFrame({ ...now, saves: 2 }, remaining.active).revision);
+// Exercise the renderer's two clocks without constructing a DOM canvas.
+const bar = Object.create(HorizonBar.prototype);
+bar.sync(scene);
+bar.t0 = bar.observedAt = -1;
+bar.sync(scene);
+assert.equal(bar.observedAt, -1);
+bar.sync(followingFrame({ ...now, saves: 2, status: "behind", replanned: true }, remaining.active));
+assert.ok(bar.observedAt >= 0);
+assert.equal(bar.t0, -1, "A new observation must not replay Dawnline's intro");
+bar.sync({ ...scene, goal: "another tracker" });
+assert.equal(bar.t0, bar.observedAt);
 const sawStep = { name: "Saw logs", rowId: "saw", kind: "run", from: 0, to: .25 };
 const choice = { ...original.active, rows: [sawStep, { name: "Make arrows" }], quote: {
   reached: true, bestWays: [{ id: "saw", name: sawStep.name, hours: 2 }, { name: "Buy logs", hours: 3 },
@@ -142,6 +192,8 @@ const choice = { ...original.active, rows: [sawStep, { name: "Make arrows" }], q
 const initialTrack = { ...now, saves: 0, remaining: undefined };
 const matching = followingFrame(initialTrack, choice, sawStep.name);
 assert.equal(matching.interval, 900);
+const timed = { ...choice, quote: { ...choice.quote, hours: 3 } };
+assert.equal(followingFrame(initialTrack, timed, sawStep.name, original.parts).stepShare, .25 / 6);
 assert.deepEqual(matching.edges, [["now", "step-0"], ["step-0", "step-1"], ["now", "option-0"]]);
 assert.equal(matching.nodes.at(-1).label, "Buy logs");
 assert.equal(followingFrame(initialTrack, choice, "A different action").interval, 0);
@@ -239,4 +291,11 @@ assert.equal(batch.sequence[4].mode, "drops");
 assert.equal(batch.sequence[4].sources.ore, "enemy:cow");
 assert.equal(worldGoal({ kind: "sell", quantity: 2 }), undefined);
 assert.equal(worldGoal({ kind: "drops", item: "ore", quantity: 0 }), undefined);
-console.log("Planner requests, migration, shared supplies, alternatives, replay, tree, forecasts and shared hunting passed");
+
+const rank = { id: "rank", kind: "guildrank", skill: "woodcutting", rankId: "MelvorBase:ApprenticeWoodcutter" };
+assert.equal(worldGoal({ ...rank, rankId: undefined }), undefined);
+const ranked = plannerRequest([rank, goals[0]], plan, "Practical");
+assert.equal(ranked.sequence[0].rankId, rank.rankId);
+const restoredRank = recoverPlan(ranked, () => "restored").goals[0];
+assert.deepEqual(worldGoal(restoredRank), worldGoal(rank));
+console.log("Planner requests, Guild ranks, migration, shared supplies, alternatives, replay, tree, forecasts and shared hunting passed");

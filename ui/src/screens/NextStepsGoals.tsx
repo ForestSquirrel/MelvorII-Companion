@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 import { useState } from "react";
 import { api } from "../api/client";
-import { iconUrl } from "../api/icons";
+import { ExploreRow, ExploreTable } from "./ExploreTable";
+import { ItemIcon } from "../components/ItemIcon";
 import type { WorldGoalSkill, WorldRefGoal, WorldRefGoalResult } from "../api/types";
-import { Select } from "../components/Select";
+import { SkillPicker } from "./PlannerPickers";
 import { useFetch } from "../data/useFetch";
 import { formatNumber, formatLevel, SKILL_CAP, VIRTUAL_CAP } from "../lib/format";
 
@@ -46,11 +47,8 @@ export function GoalsEditor({ goals, onChange, skills }: {
         </div>
       )}
       <div className="next-ask-row">
-        <Select value={skill} onChange={(v) => { setSkill(String(v)); setLevel(undefined); }} aria-label="Goal skill">
-          {skills.filter((s) => !["farming", "ranching", "agility"].includes(s.key)).map((s) => (
-            <option key={s.key} value={s.key}>{`${s.name} (${formatLevel(s.level)})${s.combat ? " · combat" : ""}`}</option>
-          ))}
-        </Select>
+        <SkillPicker value={skill} label="Goal skill" onChange={key => { setSkill(key); setLevel(undefined); }}
+          skills={skills.filter(s => !["farming", "ranching", "agility"].includes(s.key))} />
         <input
           className="input next-num" type="number" aria-label="Reference level"
           min={Math.min(VIRTUAL_CAP, current + 0.1)} step={0.1} max={VIRTUAL_CAP} value={target}
@@ -94,7 +92,7 @@ export function ReferenceSavings({ goals, duration }: { goals: WorldRefGoalResul
         {combat && "Combat XP counts up to each target at the starting XP rate. A single fight can save time on several goals. "}
         {goals.some((g) => g.combatXpPerHour == null) && "Skilling also counts changes to your training speed."}
       </p>
-      <table className="planner-table">
+      <ExploreTable label="Time saved by goal">
         <thead>
           <tr>
             <th>Reference</th>
@@ -104,17 +102,18 @@ export function ReferenceSavings({ goals, duration }: { goals: WorldRefGoalResul
         </thead>
         <tbody>
           {goals.map((g) => (
-            <tr key={g.skill}>
-              <td><img className="planner-step-icon" src={iconUrl(g.skillIcon)} alt="" /> {g.skillName} {formatLevel(g.level)}</td>
+            <ExploreRow key={g.skill} columns={combat ? 4 : 2} label={g.skillName}
+              name={<><ItemIcon icon={g.skillIcon} name={g.skillName} size={22} />{g.skillName} {formatLevel(g.level)}</>}
+              details={g.hoursNow != null && g.hoursNow > 0 && <span>Time to target before this plan · {duration(g.hoursNow)}</span>}>
               {combat && <>
                 <td className="num">{g.creditedXp != null ? formatNumber(Math.round(g.creditedXp)) : "—"}</td>
                 <td className="num">{g.combatXpPerHour ? formatNumber(Math.round(g.combatXpPerHour)) : "—"}</td>
               </>}
               <td className="num">{g.hoursNow === 0 ? "Reached" : g.hoursNow == null ? "Unavailable" : hours(g.savedHours)}</td>
-            </tr>
+            </ExploreRow>
           ))}
         </tbody>
-      </table>
+      </ExploreTable>
     </details>
   );
 }

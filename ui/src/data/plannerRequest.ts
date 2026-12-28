@@ -3,6 +3,7 @@ import type { LuckLevel, PlanFarming, PlanGoal, WorldGoalSources, WorldItemSourc
 import type { PlanState } from "./planStore";
 
 export interface PlannerRules {
+  quickPlan?: boolean;
   freeInputs?: boolean;
   protectLocked: boolean;
   keep: Record<string, number>;
@@ -13,7 +14,7 @@ export interface PlannerRules {
 }
 
 export const defaultRules: PlannerRules = {
-  protectLocked: true, keep: {}, combatSuppliers: true,
+  quickPlan: true, protectLocked: true, keep: {}, combatSuppliers: true,
   gatherPlanting: true, gatherUpkeep: false, repairPastures: false,
 };
 
@@ -21,7 +22,7 @@ const keyOf = (id: string) => id.split(":").pop()!.toLowerCase();
 const amount = (n: number | undefined) => n != null && Number.isSafeInteger(n) && n > 0 && n <= 2147483647;
 const nonempty = (o?: Record<string, unknown>) => o && Object.keys(o).length > 0;
 
-/** The tab IDs stay in the client. A group can own several ordered targets. */
+/** The tab IDs stay in the client. Each goal becomes one entry in the sequence. */
 export function worldGoal(g: PlanGoal): WorldSequenceGoal | undefined {
   const sources: WorldGoalSources = {
     sources: nonempty(g.sources) ? g.sources : undefined,
@@ -30,6 +31,9 @@ export function worldGoal(g: PlanGoal): WorldSequenceGoal | undefined {
   const common = { ...sources, fightSupplies: g.fightSupplies };
   const supplies = { ...common, fromScratch: g.useBank === false };
   switch (g.kind) {
+    case "guildrank":
+      if (!g.skill || !g.rankId) return;
+      return { ...common, mode: "guildrank", skill: g.skill, rankId: g.rankId };
     case "sell":
     case "drops":
       if (!g.item || !amount(g.quantity)) return;
@@ -40,7 +44,7 @@ export function worldGoal(g: PlanGoal): WorldSequenceGoal | undefined {
     case "level":
       if (!g.skill || !amount(g.target) || (g.method === "chosen" && !g.rows?.length)) return;
       return { ...supplies, mode: "goal", skill: g.skill, targetLevel: g.target!,
-        rows: g.method === "chosen" ? g.rows : undefined, fastestXp: g.method === "fastest" };
+        openingRow: g.openingRow, rows: g.method === "chosen" ? g.rows : undefined, fastestXp: g.method === "fastest" };
     case "action": {
       const rows = g.rowId ? [g.rowId] : g.rows;
       if (!g.skill || !rows?.length || !amount(g.count)) return;
@@ -71,7 +75,7 @@ export function worldGoal(g: PlanGoal): WorldSequenceGoal | undefined {
 
 /** The host accepts trap settings only on these goals, including hunts for supplies. */
 export function withHunting<T extends WorldPlanRequest | WorldSequenceGoal>(goal: T, hunting?: Record<string, string>): T {
-  return hunting && ["item", "goal", "actions", "technique"].includes(goal.mode) ? { ...goal, hunting } : goal;
+  return hunting && ["item", "goal", "actions", "technique", "guildrank"].includes(goal.mode) ? { ...goal, hunting } : goal;
 }
 
 export function plannerRequest(goals: PlanGoal[], plan: PlanState, luck: LuckLevel): WorldPlanRequest | undefined {

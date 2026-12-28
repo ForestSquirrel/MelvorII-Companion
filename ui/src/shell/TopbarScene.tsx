@@ -291,6 +291,7 @@ export function TopbarScene({ status }: { status: SyncStatus }) {
         }
       }}
     >
+      <div id="topbar-backdrop" aria-hidden="true" />
       <div className="topbar-terrain" aria-hidden="true" />
       {work && status.activeAction && !isIdle(act) ? (
         <div key={spotId} className="topbar-prop" style={{ left: prop }}>

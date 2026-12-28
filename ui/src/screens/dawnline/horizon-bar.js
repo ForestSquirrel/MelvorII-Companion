@@ -8,7 +8,7 @@ export class HorizonBar {
 
   constructor(canvas, invalidate) {
     this.invalidate = invalidate;
-    this.c = canvas; this.g = canvas.getContext('2d'); this.pos = this.p = this.t = 0; this.y = .5; this.t0 = -99; this.s = null; this.old = [];
+    this.c = canvas; this.g = canvas.getContext('2d'); this.pos = this.p = this.t = 0; this.y = .5; this.t0 = -99; this.s = null;
     this.still = matchMedia('(prefers-reduced-motion:reduce)').matches;
     this.ro = new ResizeObserver(() => this.refresh()); this.ro.observe(canvas);
     this.mo = new MutationObserver(() => this.refresh());
@@ -201,18 +201,11 @@ export class HorizonBar {
 
   /* ---------- Data ---------- */
   sync(s) {
-    // Polling a job updates the marker without replaying the save animation.
-    // The tracker sends a new revision only for a new observation.
+    // A save restarts the prediction clock, never the opening ripple.
     const prev = this.s;
-    if (!prev || prev.revision !== s.revision) {
-      this.t0 = performance.now() / 1000;
-      this.old = [];
-      if (prev && prev.goal === s.goal && !s.planning) {
-        const old = prev.plan.map(id => this.m.get(id));
-        const changed = old.findIndex((node, i) => node.label !== s.nodes.find(n => n.id === s.plan[i])?.label);
-        // Even a single replacement move needs a distinct fading path.
-        if (changed >= 0) this.old = old.map((node, i) => i < changed ? node : { ...node, y: 1 - node.y });
-      }
+    if (!prev || prev.revision !== s.revision || prev.goal !== s.goal) {
+      this.observedAt = performance.now() / 1000;
+      if (!prev || prev.goal !== s.goal) this.t0 = this.observedAt;
     }
     this.s = s;
     this.m = new Map(s.nodes.map(n => [n.id, n]));
@@ -273,7 +266,10 @@ export class HorizonBar {
     const g = this.g, { w, h, C } = this, css = HorizonBar.css, [headType, motion] = HorizonBar.KIT[this.kind], k = Math.max(.3, Math.min(1.1, h / 360)), big = h >= 200, thin = h < 40, ease = x => { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); };
     const T = this.still ? 99 : Math.max(0, now - this.t0), known = s.trail.concat(s.plan.slice(1)).map(i => this.m.get(i)), cur = this.m.get(s.trail[s.trail.length - 1]), done = cur.x >= s.goalX;
     const nxt = this.m.get(s.plan[1]);
-    const glide = nxt && s.interval && !this.still ? Math.min(.85, Math.max(0, T - 2) / s.interval) : 0;
+    // A short preparation step must not move the light across an entire goal.
+    const span = nxt && s.stepShare != null
+      ? Math.min(1, s.stepShare * (this.X(s.goalX) - this.X(0)) / Math.max(1, this.X(nxt.x) - this.X(cur.x))) : 1;
+    const glide = nxt && s.interval && !this.still ? span * Math.min(.85, Math.max(0, now - this.observedAt - 2) / s.interval) : 0;
     const tp = cur.x + (nxt ? (nxt.x - cur.x) * glide : 0), tq = s.progress, f = this.still ? 1 : 1 - Math.exp(-dt * 5);
     this.pos += (tp - this.pos) * f; this.p += (tq - this.p) * f;
     const ty = nxt ? this.heightAt(cur, nxt, this.pos - cur.x) : cur.y;
@@ -333,8 +329,6 @@ export class HorizonBar {
       for (const n of s.nodes) { const past = n.x < this.pos, hit = T < 1.3 ? Math.max(0, 1 - Math.abs(n.x - wave) * 1.6) : 0; if (past && !big) continue;
         g.globalAlpha = past ? .22 : Math.min(1, lit(n.x) + hit); g.fillStyle = css(past ? C.trail : hit > .1 ? C.plan : C.graph); const r = (3.4 + hit * 6) * k, x = this.X(n.x), y = this.Y(n.y); if (this.kind === 'grid') g.fillRect(x - r, y - r, r * 2, r * 2); else { g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); } }
     }
-    // old plan fades while candidates race
-    if (this.old.length && T < 1.5 && !thin) { g.globalAlpha = (1 - T / 1.5) * .8; g.strokeStyle = css(C.old); g.lineWidth = 3 * k; g.setLineDash([5 * k, 7 * k]); this.path(this.old, this.pos, s.goalX); g.setLineDash([]); }
     if (s.edges.length && T > .7 && T < 1.7 && !done && !thin) {
       const out = new Map(); for (const [a, b] of s.edges) { if (!out.has(a)) out.set(a, []); out.get(a).push(b); }
       for (let r = 0; r < (big ? 16 : 7); r++) { let id = cur.id, ns = [cur], q = r * 7 + 1; while (out.get(id) && this.m.get(id).x < edge) { const o = out.get(id); q = (q * 31 + 17) % 997; id = o[q % o.length]; ns.push(this.m.get(id)); }

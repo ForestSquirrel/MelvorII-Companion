@@ -72,7 +72,7 @@ internal sealed class JobSlot<T> where T : class
     /// <paramref name="key"/>, a job still running for the same key is returned instead: a repeated start (the UI
     /// asks again on every save re-read) must not cancel and restart a run that never gets to finish.
     /// </summary>
-    public Job Start(T initial, Func<Job, CancellationToken, Action<T>, T> work, string? key = null)
+    public Job Start(T initial, Func<Job, CancellationToken, Action<T>, T> work, string? key = null, Action<T, string?>? observe = null)
     {
         var job = new Job(Guid.NewGuid().ToString("N"), key) { Latest = initial };
         lock (_gate)
@@ -91,7 +91,11 @@ internal sealed class JobSlot<T> where T : class
             {
                 var token = job.Cancel.Token;
                 token.ThrowIfCancellationRequested();
-                var result = work(job, token, s => job.Latest = s);
+                var result = work(job, token, s =>
+                {
+                    job.Latest = s;
+                    observe?.Invoke(s, null);
+                });
                 // A wait can return normally when completion and cancellation race.
                 // Keep the last progress report if the job was cancelled during work.
                 token.ThrowIfCancellationRequested();
@@ -99,7 +103,11 @@ internal sealed class JobSlot<T> where T : class
             }
             catch (OperationCanceledException) { job.Error = "Cancelled."; }
             catch (Exception e) { job.Error = e.Message; }
-            finally { job.Finished = true; }
+            finally
+            {
+                observe?.Invoke(job.Latest!, job.Error);
+                job.Finished = true;
+            }
         }, CancellationToken.None, TaskCreationOptions.LongRunning | TaskCreationOptions.DenyChildAttach, TaskScheduler.Default);
         return job;
     }
