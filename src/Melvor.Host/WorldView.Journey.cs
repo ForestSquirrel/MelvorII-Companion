@@ -28,6 +28,7 @@ internal sealed partial class WorldView
     internal WorldView(WorldView source)
     {
         this.source = source;
+        Diagnostics = source.Diagnostics;
         lk = source.lk;
         calc = source.calc;
         planner = source.planner;

@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: MIT
 using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Melvor.Host;
 using Melvor.Core.Cache;
 using Melvor.Core.Data;
 using Melvor.Core.Extraction;
@@ -16,6 +20,48 @@ var cmd = args.FirstOrDefault();
 var sw = Stopwatch.StartNew();
 switch (cmd)
 {
+    case "diagnose":
+    {
+        if (args.Length is not (4 or 6) || args[2] != "--key" || (args.Length == 6 && args[4] is not ("--show" or "--replay")))
+        {
+            Console.Error.WriteLine("diagnose <report.zip> --key <private.pem> [--show <file> | --replay <cacheDir>]");
+            return 1;
+        }
+        try
+        {
+            using var key = RSA.Create();
+            key.ImportFromPem(File.ReadAllText(args[3]));
+            using var input = File.OpenRead(args[1]);
+            var files = DiagnosticReplay.Read(input, key);
+            if (args.Length == 4)
+                foreach (var (name, bytes) in files) Console.WriteLine($"{name} ({bytes.Length} bytes)");
+            else if (args[4] == "--show")
+            {
+                if (!files.TryGetValue(args[5], out var content)) throw new InvalidDataException("Attachment missing.");
+                var text = args[5] == "save.bin" ? Convert.ToBase64String(content) : Encoding.UTF8.GetString(content);
+                Console.WriteLine(SafeText(text));
+            }
+            else
+            {
+                var result = DiagnosticReplay.Replay(files, new GameCache(args[5]));
+                if (files.TryGetValue("result.json", out var original))
+                {
+                    using var doc = JsonDocument.Parse(original);
+                    if (doc.RootElement.TryGetProperty("bestHours", out var hours))
+                        Console.WriteLine($"Reported plan hours {hours.GetDouble():F4}");
+                }
+                Console.WriteLine($"Replay plan hours {result.BestHours:F4}, reached {result.Reached}, {result.Rollouts} rollouts in {result.SearchMs:F0} ms");
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Cannot read or replay report. {SafeText(ex.Message)}");
+            return 1;
+        }
+        break;
+
+        static string SafeText(string text) => new(text.Where(c => !char.IsControl(c) || c is '\n' or '\t').ToArray());
+    }
     case "extract":
     {
         var cache = new GameCache(args[2]);
@@ -277,7 +323,7 @@ switch (cmd)
         break;
     }
     default:
-        Console.Error.WriteLine("commands: extract | patterns | index | item | save | locate | serve");
+        Console.Error.WriteLine("commands: diagnose | extract | patterns | index | item | save | locate | serve");
         return 1;
 }
 return 0;

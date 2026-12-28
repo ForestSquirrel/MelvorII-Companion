@@ -70,7 +70,7 @@ public sealed record IndexEdgeDto(
     IReadOnlyList<InputDto>? Inputs, string? Unavailable,
     IReadOnlyList<IReadOnlyList<string>>? Locations,
     /// <summary>Item to open on Ctrl+click: the source itself if it's an item, else what the action makes.</summary>
-    string? Jump);
+    string? Jump, bool Purchased = false);
 
 public sealed record StatDto(string Id, string Name, string Category, double Value, string Text);
 
@@ -455,3 +455,11 @@ public sealed record MasteryDto(
     double? ProgressToNext,
     int TasksDone, int TasksUnknown, int TasksTotal,
     IReadOnlyList<string> UnknownConditions);
+
+// Local report review. Only save.bin is Base64, other values are the exact UTF-8 text to export.
+internal sealed record DiagnosticRunDto(string Id, string Subject, DateTime StartedUtc, bool Preview, string State, double ElapsedMs);
+internal sealed record DiagnosticRunListDto(bool HasSave, DiagnosticRunDto[] Runs);
+internal sealed record DiagnosticReviewRequest(string? RunId, bool IncludeSave);
+internal sealed record DiagnosticReviewDto(Dictionary<string, string> Files, string? SavePreview, string? Components);
+internal sealed record DiagnosticExportRequest(Dictionary<string, string> Files);
+internal sealed record DiagnosticExportDto(string Path);

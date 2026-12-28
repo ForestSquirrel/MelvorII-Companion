@@ -92,18 +92,15 @@
   font-variant-numeric: tabular-nums;
 }
 .planner-screen .planner-progress { padding: 8px 12px; gap: 2px; }
-.dawnline-wrap { position: relative; }
-.dawnline-sync {
+
+#topbar-backdrop .dawnline {
   position: absolute;
-  bottom: 8px;
-  right: 8px;
-  font-size: 12px;
-  color: var(--text);
-  background: var(--bg-panel);
-  border-radius: var(--radius);
-  padding: 3px 8px;
-  border: 1px solid var(--border-strong);
+  inset: 0;
+  height: 100%;
+  margin: 0;
+  opacity: .38;
+  transition: opacity .25s ease;
+  pointer-events: none;
+  mask-image: linear-gradient(to right, transparent, black 10px, black calc(100% - 10px), transparent);
 }
-@media (max-height: 720px) {
-  .dawnline-sync { bottom: 2px; padding-block: 1px; }
-}
+.topbar-scene:hover #topbar-backdrop .dawnline { opacity: .18; }

@@ -28,10 +28,12 @@ public sealed record WorldPlanRequestDto(string Mode = "goal", string? Skill = n
     bool MergeShared = false, IReadOnlyDictionary<string, WorldFarmChoiceDto>? Farming = null, bool GatherPlanting = false,
     bool RepairPastures = false, bool GatherUpkeep = false, string? Technique = null, IReadOnlyList<string>? TrainWith = null,
     TrainingSelection? TrainAt = null, IReadOnlyDictionary<string, string>? Hunting = null, IReadOnlyList<string>? BestLoadout = null,
-    bool FightSupplies = true, IReadOnlyList<string>? Enemies = null, bool FastestXp = false)
+    bool FightSupplies = true, IReadOnlyList<string>? Enemies = null, bool FastestXp = false, bool QuickPlan = false)
 {
     internal IReadOnlyDictionary<string, PlotChoice>? PlotOrders { get; init; }
     internal WorldPrices? Prices { get; init; }
+    internal string? RankId { get; init; }
+    internal string? OpeningRow { get; init; }
     internal PlanRequestDto RateSettings() => new([], AlwaysBestLoadout: AlwaysBestLoadout, Whitelist: Whitelist, Blacklist: Blacklist, Loadout: Loadout, FightSupplies: FightSupplies)
         { LootEnemies = BestLoadout?.ToHashSet(StringComparer.Ordinal) };
 }
@@ -110,6 +112,7 @@ public sealed record WorldStretchDto(double From, double To, string Kind, string
     int? GoalNumber = null, PlanQuantityDto? Outside = null)
 {
     // Keep the fight or hunt through goal-list assembly. The wire format only carries the result.
+    public IReadOnlyList<WorldRankCreditDto>? RankCredits { get; init; }
     internal WorldStretch? Encounter { get; init; }
     public string? ActionIcon { get; init; }
     public WorldWorkDto? Work { get; init; }
@@ -181,6 +184,8 @@ public sealed record WorldAltDto(string Kind, string Id, string Name, double? Ho
     public string? Variant { get; init; }
     public IReadOnlyList<PlanQuantityDto>? Requirements { get; init; }
     public double? SavesHours { get; init; }
+    public string? Effect { get; init; }
+    public string? SourceKey { get; init; }
 }
 
 /// <summary>Chance of being done by a time.</summary>
@@ -500,7 +505,21 @@ internal sealed partial class WorldView
 
     public JobStatusDto<WorldPlanResultDto> Start(WorldPlanRequestDto req) => Start(req, Current);
 
+    internal PlannerDiagnostics? Diagnostics { get; init; }
+
     private JobStatusDto<WorldPlanResultDto> Start(WorldPlanRequestDto req, SaveFile save)
+    {
+        var run = Diagnostics?.Begin(save, req, source is not null);
+        try { return StartCalculation(req, save, run is null ? null : run.Observe); }
+        catch (Exception ex)
+        {
+            run?.Fail(ex.Message);
+            throw;
+        }
+    }
+
+    private JobStatusDto<WorldPlanResultDto> StartCalculation(WorldPlanRequestDto req, SaveFile save,
+        Action<JobStatusDto<WorldPlanResultDto>, string?>? observe)
     {
         if (string.IsNullOrWhiteSpace(req.Mode)) throw new InvalidOperationException("Choose a planning mode.");
         req = CheckLists(req) with { Prices = new WorldPrices(planner.Money, calc.Snapshot(save)) };
@@ -528,15 +547,15 @@ internal sealed partial class WorldView
         }
         else if (req.TrainWith is not null || req.TrainAt is not null) throw new InvalidOperationException("Choose a combat level goal for these training settings.");
         if (mode == "sequence" || mode == "goal" && req.Then is { Count: > 0 })
-            return StartSequence(save, world, req, selected);
+            return StartSequence(save, world, req, selected, observe);
         if (req.MergeShared) throw new InvalidOperationException("Add a second goal to group shared supplies.");
         if (req.Sequence is not null) throw new InvalidOperationException("Choose sequence mode for a goal list.");
-        if (string.Equals(req.Mode, "slayer", StringComparison.OrdinalIgnoreCase)) return StartSlayer(save, world, req, selected);
+        if (string.Equals(req.Mode, "slayer", StringComparison.OrdinalIgnoreCase)) return StartSlayer(save, world, req, selected, observe);
         if (req.MasterId is not null && skillTask is null) throw new InvalidOperationException("Choose a Slayer goal to select a master.");
         if (skillTask is { Info.Combat: true, Equipment: null } && skillTask is not { Info.Key: "prayer", Work.Measure: GuildMeasure.Level or GuildMeasure.Pet })
             req = req with { CombatSuppliers = false };
         if (skillTask is { Info.Key: "slayer", Equipment: null } slayer && slayer.Info.Progress < slayer.Info.Max)
-            return StartSlayer(save, world, req, selected, slayer);
+            return StartSlayer(save, world, req, selected, observe, slayer);
         bool advance = string.Equals(req.Mode, "advance", StringComparison.OrdinalIgnoreCase);
         bool item = string.Equals(req.Mode, "item", StringComparison.OrdinalIgnoreCase);
         bool production = item || mode is "actions" or "technique";
@@ -630,7 +649,7 @@ internal sealed partial class WorldView
                 : production ? Production(save, world, rates, shop, req, item, report, cancel, skillTask)
                 : Goal(world, rates, shop, req, report, cancel, skillTask);
             return Finish(CheckRoute(plan.Result, world, LuckOf(req.Luck), cancel, () => Activate(save, plan, cancel)));
-        });
+        }, observe: observe);
         return job.Status();
     }
 
@@ -865,21 +884,24 @@ internal sealed partial class WorldView
         // A list's Slayer leg can spend all known tasks in different orders. Keep its
         // alternative openings to the beam width. Standalone Slayer uses the master search.
         var alts = complete ? [] : HorizonSearch.Alternatives(world, rates, shop, key, goal, policy, opts,
-            topRows: entity == TrainingObjective.Slayer || req.TrainWith?.Contains("slayer") == true ? opts.TopRows : 12);
+            topRows: entity == TrainingObjective.Slayer || req.TrainWith?.Contains("slayer") == true ? opts.TopRows : 12,
+            openingRow: req.OpeningRow);
         int tried = s.Evaluated;
         if (!complete && training)
         {
             tried += alts.Count(a => double.IsFinite(a.Hours));
             alts = WithGear(alts, goal.Rows(rates, world, key));
         }
-        if (opts.Odds is null) s = HorizonSearch.IncludeAlternatives(s, alts, training ? opts.MinGainHours : 0);
+        var opening = complete ? null : req.OpeningRow;
+        if (opts.Odds is null && opening is null) s = HorizonSearch.IncludeAlternatives(s, alts, training ? opts.MinGainHours : 0);
         else
-            (s, alts) = HorizonSearch.CompareLoot(s, alts, world, rates, shop, key, goal, policy, opts);
+            (s, alts) = HorizonSearch.CompareLoot(s, alts, world, rates, shop, key, goal, policy, opts, opening);
         cancel.ThrowIfCancellationRequested();
         report(new("", "confidence", 2, 3, 2 / 3.0, 0, false, null, null));
 
         var originalRollouts = s.Evaluated;
-        (s, opts) = SupplyBatches.Compare(s, world, rates, shop, key, goal, policy, opts);
+        // A selected comparison must keep its quoted supply schedule as well as its activity.
+        if (opening is null) (s, opts) = SupplyBatches.Compare(s, world, rates, shop, key, goal, policy, opts);
         tried += s.Evaluated - originalRollouts;
         var timeline = s.Timeline;
         bool reached = double.IsFinite(s.BestScore);
@@ -1583,6 +1605,7 @@ internal sealed partial class WorldView
             ? SlayerStatus(run.Start, g, t.Target, SimView.AssignmentPools(lk.Data, run.Start)) : null;
         string name = t.Production?.Guild is { } taskInfo
             ? taskInfo.Label.StartsWith(taskInfo.Skill.Name + " ", StringComparison.Ordinal) ? taskInfo.Label : taskInfo.Skill.Name + " · " + taskInfo.Label
+            : t.Production is { RankId: not null } rank ? rank.Name
             : t.Production is { Item: not null } product ? product.Name
             : t.LevelChoice?.GroupName is { } groupName ? groupName
             : slayer is not null ? SlayerName(slayer)
@@ -1760,6 +1783,8 @@ internal sealed partial class WorldView
             ActionTaken action when action.Id.StartsWith("guild:", StringComparison.Ordinal) => $"you earn {action.Label}",
             ActionTaken { CurrencyCosts: not null } purchase => $"you can buy {purchase.Label}",
             RecipeThreshold r => $"your total {ItemName(r.Item)} production reaches {r.Target:N0}",
+            GuildWorkDone when first.CompletedTasks is { Count: > 0 } credits =>
+                "you complete " + string.Join(" and ", credits.Select(id => skillTasks.Credit(id).Label)),
             GuildWorkDone work => $"you finish this batch for {work.Rank}",
             ActionTaken => "the next upgrade",
             DetourEnds => "an upgrade's detour ends",
@@ -1924,6 +1949,7 @@ internal sealed partial class WorldView
                         meal.Item is { } id ? s.Costs.GetValueOrDefault(id) : 0, meal.Risk, meal.KeepOne) : null)
                 {
                     Encounter = s.EnemyId is null && s.HuntMethod is null ? null : s, GroupRates = GroupRates(s),
+                    RankCredits = s.CompletedTasks?.Select(skillTasks.Credit).ToArray(),
                     ActionIcon = ActivityIcon(s), Work = Work(s, product is not null || fight is not null || loot is not null),
                 };
             }
@@ -1953,6 +1979,10 @@ internal sealed partial class WorldView
                 a.Step is SearchStep.Buy { Gather: false, DetourHours: var d } && double.IsFinite(d) ? d : null, a.Reason, a.EquipChance)
             {
                 Variant = (a.Step as SearchStep.Run)?.Variant,
+                Effect = a.Step is SearchStep.Buy { Upgrade.Id: var id } && id.StartsWith("astrology:", StringComparison.Ordinal)
+                    && lk.Data.Get("AstrologyNode", id["astrology:".Length..]) is { } node
+                    && node.Json.TryGetProperty("Bonuses", out var bonuses)
+                    ? string.Join(", ", lk.Lines(bonuses).Select(line => line.Text)) : null,
                 Requirements = a.Step is SearchStep.Buy { Upgrade: var u } && (u.Items.Count > 0 || u.Currencies.Count > 0)
                     ? [.. planner.Quantities(u.Items), .. planner.Quantities(u.Currencies)] : null,
                 SavesHours = a.Step is SearchStep.Buy buy &&

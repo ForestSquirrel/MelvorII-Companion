@@ -5,13 +5,13 @@ import type { LuckLevel, OptimizeCandidate, TrainingSelection, WorldEnemyRequest
 import { DEFAULT_PLAN_LOADOUT, loadoutSummary } from "./planLoadout";
 import { formatLevel, formatNumber } from "../lib/format";
 
-/** The five luck levels in plain words (host WorldView.LuckLabel), most hopeful first. */
+/** Per-goal finish chances match Luck.Quantile in the engine. */
 export const LUCK_LEVELS: { value: LuckLevel; label: string; hint: string }[] = [
-  { value: "Optimistic", label: "Half the time", hint: "Times you beat about half the time (the median)." },
-  { value: "Practical", label: "5 times in 6", hint: "Times you beat about 5 times in 6 (the default)." },
-  { value: "Cautious", label: "9 times in 10", hint: "Times you beat 9 times in 10." },
-  { value: "VerySafe", label: "19 times in 20", hint: "Times you beat 19 times in 20." },
-  { value: "Paranoid", label: "99 times in 100", hint: "Times you beat 99 times in 100: bad luck included." },
+  { value: "Optimistic", label: "50%", hint: "Times you beat about half the time (the median)." },
+  { value: "Practical", label: "84%", hint: "About 84 in 100 attempts finish by this time (the default)." },
+  { value: "Cautious", label: "90%", hint: "Times you beat 9 times in 10." },
+  { value: "VerySafe", label: "95%", hint: "Times you beat 19 times in 20." },
+  { value: "Paranoid", label: "99%", hint: "Times you beat 99 times in 100: bad luck included." },
 ];
 
 export const validCount = (n: number) => Number.isInteger(n) && n > 0 && n <= 2147483647;
@@ -91,6 +91,24 @@ export interface NamedPlan {
   result: WorldPlanResult;
 }
 
+/** Ordered goals can be saved before the first estimate. */
+export type SavedPlan = NamedPlan | {
+  name: string;
+  savedAt: string;
+  editor: PlanDocument;
+  request: WorldPlanRequest;
+  result?: undefined;
+};
+
+export function nextPlanName(plans: readonly { name: string }[]) {
+  let highest = 0;
+  for (const { name } of plans) {
+    const n = Number(/^plan\s+(\d+)$/i.exec(name.trim())?.[1]);
+    if (Number.isSafeInteger(n)) highest = Math.max(highest, n);
+  }
+  return "Plan " + (highest + 1);
+}
+
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
 const subscribe = (l: () => void) => {
@@ -105,7 +123,7 @@ function read<T>(key: string, fallback: T): T {
     const value = JSON.parse(raw);
     // Drop the retired setting only from saved questions. Leave the (often large) answer untouched.
     if (key === PLANS_KEY) {
-      for (const { request } of value as NamedPlan[]) {
+      for (const { request } of value as SavedPlan[]) {
         if ("awayHours" in request) delete request.awayHours;
       }
     }
@@ -119,10 +137,12 @@ function write(key: string, value: unknown) {
   try {
     localStorage.setItem(key, JSON.stringify(value));
   } catch {
-    /* storage full or off: kept for this session only */
+    // Don't report success or discard a previous saved plan on quota errors.
+    if (key === PLANS_KEY) return false;
   }
-  cache.delete(key);
+  cache.set(key, value);
   emit();
+  return true;
 }
 
 // Stable snapshots for useSyncExternalStore: re-read only after a write.
@@ -138,20 +158,20 @@ export function useLuck(): [LuckLevel, (l: LuckLevel) => void] {
   return [luck, (l) => write(LUCK_KEY, l)];
 }
 
-export function useNamedPlans(): NamedPlan[] {
-  return useSyncExternalStore(subscribe, () => cached<NamedPlan[]>(PLANS_KEY, []));
+export function useNamedPlans(): SavedPlan[] {
+  return useSyncExternalStore(subscribe, () => cached<SavedPlan[]>(PLANS_KEY, []));
 }
 
 /** Saves (or replaces, by name) a plan. */
-export function savePlan(plan: NamedPlan) {
-  const list = read<NamedPlan[]>(PLANS_KEY, []).filter((p) => p.name !== plan.name);
-  write(PLANS_KEY, [...list, plan]);
+export function savePlan(plan: SavedPlan) {
+  const list = read<SavedPlan[]>(PLANS_KEY, []).filter((p) => p.name !== plan.name);
+  return write(PLANS_KEY, [...list, plan]);
 }
 
 export function deletePlan(name: string) {
-  write(
+  return write(
     PLANS_KEY,
-    read<NamedPlan[]>(PLANS_KEY, []).filter((p) => p.name !== name),
+    read<SavedPlan[]>(PLANS_KEY, []).filter((p) => p.name !== name),
   );
 }
 
@@ -349,7 +369,8 @@ export function planDifferences(a: NamedPlan, b: NamedPlan): string[] {
         : g.mode === "item" ? [g.item, g.quantity, !!g.fromScratch]
         : g.mode === "actions" ? [g.skill, [...g.rows].sort(), g.count, !!g.fromScratch]
         : g.mode === "technique" ? [g.technique, g.targetLevel, !!g.fromScratch]
-        : [g.skill, g.targetLevel, g.trainWith ?? [], trainingKey(g.trainAt), [...new Set(g.rows)].sort(), !!g.fromScratch, !!g.fastestXp],
+        : g.mode === "guildrank" ? [g.skill, g.rankId]
+        : [g.skill, g.targetLevel, g.trainWith ?? [], trainingKey(g.trainAt), [...new Set(g.rows)].sort(), g.openingRow, !!g.fromScratch, !!g.fastestXp],
     ]));
     const one = ids(ra), two = ids(rb);
     const changed = Array.from({ length: Math.max(one.length, two.length) }, (_, i) => i)

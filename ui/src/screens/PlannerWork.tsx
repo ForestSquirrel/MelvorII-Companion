@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: MIT
 import { useState } from "react";
-import type { ObjectRef, PlanQuantity, WorldFarmChoice, WorldStretch } from "../api/types";
+import type { ObjectRef, WorldFarmChoice, WorldStretch } from "../api/types";
 import { ItemIcon } from "../components/ItemIcon";
-import { ObjectRefChip } from "../components/ObjectRefChip";
+import { Bill } from "./PlannerBill";
 import { useGameData } from "../data/GameDataContext";
 import { previewQuestion, runQuestion, setBestLoadout, updateGoal, usePlan } from "../data/planStore";
 import { formatLevelRange } from "../lib/format";
 import { SourceRow } from "./NextStepsSources";
 import { FightDetails } from "./NextStepsScreen";
 import type { RouteTools } from "./PlannerMaterials";
-import { count, materialCount, planHours as duration, units } from "./plannerLogic";
+import { count, planHours as duration, units } from "./plannerLogic";
 import { activity, readyInputs, outputs, stepIcon, type PlannerRoute, type RoutePart } from "./plannerRoute";
 
 export function PlannerSprite({ part, step, item }: { part: RoutePart; step?: WorldStretch; item?: ObjectRef }) {
@@ -56,15 +56,6 @@ export function ItemSource({ route, part, item, saveReadAt }: {
       farming={farming} onFarming={setFarming} />
     {value === "farm:choose" && <button className="btn btn--small" data-help="planner.applyPlots" type="button"
       disabled={!farming[item]?.plots.length} onClick={() => apply(sources, farming)}>Apply plots</button>}
-  </div>;
-}
-
-export function Bill({ label, lines }: { label: string; lines: PlanQuantity[] }) {
-  if (!lines.length) return null;
-  return <div className="wm-bill"><span className="planner-hint">{label}</span>
-    {lines.map(({ item, quantity }, i) => <span key={i}>
-      <ObjectRefChip objectRef={item} /> × {materialCount(quantity)}
-    </span>)}
   </div>;
 }
 

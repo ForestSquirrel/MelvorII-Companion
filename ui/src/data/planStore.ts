@@ -3,8 +3,8 @@ import { useSyncExternalStore } from "react";
 import { api } from "../api/client";
 import type { JobStatus, LuckLevel, PlanGoal, PlanFarming, PlanLoadout, WorldPlanRequest, WorldPlanResult } from "../api/types";
 import { defaultRules, plannerRequest, resolvePlotChoices, type PlannerRules } from "./plannerRequest";
-import { savePlan, type NamedPlan } from "./worldPlans";
-import { capturePlan, planSignature, recoverPlan, type PlanDocument } from "./planDocument";
+import { savePlan, type NamedPlan, type SavedPlan } from "./worldPlans";
+import { capturePlan, separateGoals, planSignature, recoverPlan, type PlanDocument } from "./planDocument";
 import { DEFAULT_PLAN_LOADOUT } from "./planLoadout";
 import { defaultLists, loadLists, saveLists, updateLists, type PlanItemLists } from "./planLists";
 import { plannerLayout } from "./plannerLayout";
@@ -22,10 +22,12 @@ export interface PlanState {
   preview?: boolean;
   hunting?: Record<string, string>;
   listName?: string;
+  standaloneName?: string;
   drafts: Draft[];
   since?: NamedPlan;
   error?: string;
   computedFor?: string;
+  pendingKey?: string;
   rules: PlannerRules;
   /** Every fight uses the best loadout you own (searched per enemy): slower. */
   alwaysBestLoadout: boolean;
@@ -49,10 +51,7 @@ export interface PlanState {
   tab: string;
 }
 
-/**
- * A goal tab's own settings. A tab is a run of goals sharing `group` (a Mastery task, or targets added to a goal), or
- * one ungrouped goal; its id is `group ?? id` (see tabId).
- */
+/** Display and planning settings for one goal. */
 export interface GoalMeta {
   name?: string;
   color: string;
@@ -175,9 +174,12 @@ function readResult(): StoredResult | undefined {
 }
 
 let storedResult = readResult();
+// A preview in another workspace must not disconnect the live route.
+let followed = storedResult?.result.trackingId ? storedResult : undefined;
 
 function saveResult(value?: StoredResult) {
   storedResult = value;
+
   try {
     if (value) localStorage.setItem(RESULT_KEY, JSON.stringify(value));
     else localStorage.removeItem(RESULT_KEY);
@@ -254,7 +256,7 @@ export function setHunting(hunting?: Record<string, string>) {
   set({ hunting });
 }
 
-type Draft = { name?: string; at: string } & (
+export type Draft = { name?: string; at: string } & (
   { editor: PlanDocument } | { standalone: WorldPlanRequest }
 );
 const DRAFTS_KEY = "planner.drafts";
@@ -283,6 +285,7 @@ let state: PlanState = {
   meta: loadMeta(),
   tab: loadTab(),
 };
+state = separateGoals(state);
 state = { ...state, meta: withMeta(state.goals, state.meta) };
 
 // Writes the lists back at once, so a migration (logs off the whitelist) sticks.
@@ -408,6 +411,15 @@ export function addGoals(goals: PlanGoal[]) {
   set({ goals: [...kept, ...goals] });
 }
 
+export function applySourcePreview(goal: PlanGoal, request: WorldPlanRequest, result: WorldPlanResult, saveId?: string) {
+  stop();
+  const goals = state.goals.map(g => g.id === goal.id ? goal : g);
+  const computedFor = planKey({ ...state, goals }, request.luck ?? "Practical", saveId);
+  const snapshot = { request, result, computedFor };
+  set({ goals, ...snapshot, status: undefined, error: undefined });
+  saveResult(snapshot);
+}
+
 export function updateGoal(id: string, patch: Partial<PlanGoal>) {
   set({ goals: state.goals.map((g) => (g.id === id ? { ...g, ...patch } : g)) });
 }
@@ -443,65 +455,20 @@ export function clearPlan() {
   set({ goals: [], tab: "overview", listName: undefined, ...restoredGoals() });
 }
 
-/** Blocks of the plan: an ungrouped goal alone, or the consecutive goals of one Mastery task. */
-export function planBlocks(goals: PlanGoal[]): PlanGoal[][] {
-  const blocks: PlanGoal[][] = [];
-  for (const g of goals) {
-    const last = blocks[blocks.length - 1];
-    if (g.group && last && last[0].group === g.group) last.push(g);
-    else blocks.push([g]);
-  }
-  return blocks;
-}
-
-/** Moves the block holding this goal one block up (-1) or down (+1). */
-export function moveBlock(goalId: string, dir: -1 | 1) {
-  const blocks = planBlocks(state.goals);
-  const i = blocks.findIndex((b) => b.some((g) => g.id === goalId));
-  const j = i + dir;
-  if (i < 0 || j < 0 || j >= blocks.length) return;
-  [blocks[i], blocks[j]] = [blocks[j], blocks[i]];
-  set({ goals: blocks.flat() });
-}
-
-/** Moves one goal inside its block (a Mastery task's goals can be reordered among themselves). */
-export function moveGoal(goalId: string, dir: -1 | 1) {
-  const i = state.goals.findIndex((g) => g.id === goalId);
-  const j = i + dir;
-  if (i < 0 || j < 0 || j >= state.goals.length || state.goals[j].group !== state.goals[i].group) return;
-  const next = [...state.goals];
-  [next[i], next[j]] = [next[j], next[i]];
-  set({ goals: next });
-}
-
-// ---- goal tabs ----------------------------------------------------------------------------------------------------
-
-/** The tab a goal belongs to: its group (a Mastery task, or targets of one goal), else the goal itself. */
 export function tabId(g: PlanGoal): string {
-  return g.group ?? g.id;
+  return g.id;
 }
 
 export interface PlanTab {
   id: string;
-  /** Its goals ("targets"), in plan order. */
-  goals: PlanGoal[];
+  goal: PlanGoal;
   meta: GoalMeta;
 }
 
-/** The plan's tabs in order: runs of consecutive goals with the same tabId. */
 export function planTabs(goals: PlanGoal[], meta: Record<string, GoalMeta>): PlanTab[] {
-  const tabs: PlanTab[] = [];
-  for (const g of goals) {
-    const id = tabId(g);
-    const last = tabs[tabs.length - 1];
-    if (last && last.id === id) last.goals.push(g);
-    else tabs.push({ id, goals: [g], meta: meta[id] ?? { color: GOAL_COLORS[0] } });
-  }
-  return tabs;
+  return goals.map(goal => ({ id: goal.id, goal, meta: meta[goal.id] ?? { color: GOAL_COLORS[0] } }));
 }
 
-/** The goals the host plans: every goal of a tab not marked done. */
-/** The goals the host plans: those of tabs not marked done, each with its tab's Goal settings overrides. */
 export function activeGoals(goals: PlanGoal[], meta: Record<string, GoalMeta>): PlanGoal[] {
   return goals
     .filter((g) => !meta[tabId(g)]?.done)
@@ -521,57 +488,37 @@ export function setGoalMeta(tab: string, patch: Partial<GoalMeta>) {
   set({ meta: { ...state.meta, [tab]: { ...cur, ...patch } } });
 }
 
-/** Adds goals as a new tab at the end (several goals: one tab, named `name`) and opens it. */
-export function addGoalTab(goals: PlanGoal[], name?: string) {
+/** Every imported objective is independently editable, including Mastery requirements. */
+export function addGoalTab(goals: PlanGoal[]) {
   if (!goals.length) return;
-  const group = goals.length > 1 ? (goals[0].group ?? newGoalId()) : goals[0].group;
-  const list = group ? goals.map((g) => ({ ...g, group, groupLabel: g.groupLabel ?? name })) : goals;
-  addGoals(list);
-  selectTab(tabId(list[0]));
+  addGoals(goals);
+  selectTab(goals[0].id);
 }
 
-/** Adds targets to an existing tab (after its last goal); a one-goal tab becomes a group under the same id. */
-export function addTargets(tab: string, goals: PlanGoal[]) {
-  const tabs = planTabs(state.goals, state.meta);
-  const t = tabs.find((x) => x.id === tab);
-  if (!t) return addGoalTab(goals);
-  const label = t.goals[0].groupLabel ?? state.meta[tab]?.name;
-  const mine = t.goals.map((g) => ({ ...g, group: tab, groupLabel: label }));
-  const added = goals.map((g) => ({ ...g, group: tab, groupLabel: label }));
-  set({ goals: tabs.flatMap((x) => (x.id === tab ? [...mine, ...added] : x.goals)) });
-}
-
-/** Moves the tab at index `from` to index `to` (indices over all tabs). */
 export function moveTab(from: number, to: number) {
-  const tabs = planTabs(state.goals, state.meta);
-  if (from === to || from < 0 || to < 0 || from >= tabs.length || to >= tabs.length) return;
-  const [t] = tabs.splice(from, 1);
-  tabs.splice(to, 0, t);
-  set({ goals: tabs.flatMap((x) => x.goals) });
-}
-
-export function removeTab(tab: string) {
-  set({ goals: state.goals.filter((g) => tabId(g) !== tab), tab: state.tab === tab ? "overview" : state.tab });
-}
-
-/** A copy of a tab (new ids) right after it. */
-export function duplicateTab(tab: string) {
-  const tabs = planTabs(state.goals, state.meta);
-  const i = tabs.findIndex((x) => x.id === tab);
-  if (i < 0) return;
-  const group = newGoalId();
-  const copy = tabs[i].goals.map((g) => ({ ...g, id: newGoalId(), group }));
-  const name = (state.meta[tab]?.name ?? tabs[i].goals[0].groupLabel ?? "") || undefined;
-  const goals = [...tabs.slice(0, i + 1).flatMap((x) => x.goals), ...copy, ...tabs.slice(i + 1).flatMap((x) => x.goals)];
+  const goals = [...state.goals];
+  if (from === to || from < 0 || to < 0 || from >= goals.length || to >= goals.length) return;
+  const [goal] = goals.splice(from, 1);
+  goals.splice(to, 0, goal);
   set({ goals });
-  if (name) setGoalMeta(group, { name: `${name} (copy)` });
-  selectTab(group);
 }
 
-// The goal editor, special questions and named reruns share one host job.
+export function duplicateTab(tab: string) {
+  const goals = [...state.goals];
+  const i = goals.findIndex(g => g.id === tab);
+  if (i < 0) return;
+  const id = newGoalId();
+  const { name, fightSupplies } = state.meta[tab];
+  goals.splice(i + 1, 0, { ...goals[i], id, group: undefined, groupLabel: undefined });
+  set({ goals, tab: id });
+  setGoalMeta(id, { name: name && name + " (copy)", fightSupplies });
+}
+
+// Live plans and estimates have different host job slots. Serialize submissions across both.
 // Keep it outside React so navigating to a calculator doesn't cancel the run.
 let revision = 0;
 let timer: number | undefined;
+let estimate = false;
 let submitting = Promise.resolve();
 
 function stop() {
@@ -579,11 +526,12 @@ function stop() {
   window.clearTimeout(timer);
   timer = undefined;
   const job = state.status;
-  if (job?.jobId && !job.finished) void api.worldPlanCancel(job.jobId).catch(() => undefined);
+  if (job?.jobId && !job.finished) void (estimate ? api.worldPreviewCancel : api.worldPlanCancel)(job.jobId).catch(() => undefined);
 }
 
 /** A dismissed death warning must never reveal the stopped route again. */
 export function discardStopped(id: string) {
+  if (followed?.result.trackingId === id) followed = undefined;
   if (storedResult?.result.trackingId === id) saveResult();
   if (state.result?.trackingId === id) set({ result: undefined });
 }
@@ -607,27 +555,34 @@ function fail(err: unknown, rev: number) {
   if (rev === revision) set({ error: err instanceof Error ? err.message : "Could not plan this goal.", status: undefined });
 }
 
-function start(request: WorldPlanRequest, rev: number, key?: string, since?: NamedPlan) {
+function start(request: WorldPlanRequest, rev: number, key?: string, since?: NamedPlan, previewOnly = false) {
+  estimate = previewOnly;
+  const poll = previewOnly ? api.worldPreviewStatus : api.worldPlanStatus;
+  const cancel = previewOnly ? api.worldPreviewCancel : api.worldPlanCancel;
   const receive = (status: JobStatus<WorldPlanResult>) => {
     if (rev !== revision) return;
     if (status.finished) {
       if (!status.result || status.error) return fail(new Error(status.error || "No plan returned."), rev);
       set({ status, error: undefined, result: status.result, request, computedFor: key, since });
-      if (key) saveResult({ result: status.result, request, computedFor: key });
+      if (key) {
+        const snapshot = { result: status.result, request, computedFor: key };
+        if (!previewOnly && status.result.trackingId) followed = snapshot;
+        saveResult(snapshot);
+      }
       return;
     }
     set({ status });
     timer = window.setTimeout(() => {
-      if (rev === revision) void api.worldPlanStatus(status.jobId).then(receive).catch(e => fail(e, rev));
+      if (rev === revision) void poll(status.jobId).then(receive).catch(e => fail(e, rev));
     }, 250);
   };
   // POST order matters. An earlier request arriving last replaces the later
   // one in the host, even if this client discards the outdated response.
   submitting = submitting.then(async () => {
     if (rev !== revision) return;
-    const job = await api.worldPlan(request);
+    const job = await (previewOnly ? api.worldPreview(request) : api.worldPlan(request));
     if (rev === revision) receive(job);
-    else if (!job.finished) void api.worldPlanCancel(job.jobId).catch(() => undefined);
+    else if (!job.finished) void cancel(job.jobId).catch(() => undefined);
   }).catch(e => fail(e, rev));
 }
 
@@ -635,7 +590,7 @@ function starting(): JobStatus<WorldPlanResult> {
   return { jobId: "", phase: "starting", done: 0, total: 0, fraction: 0, elapsedMs: 0, hours: 0, finished: false };
 }
 
-export async function computePlan(luck: LuckLevel, saveId?: string) {
+export async function computePlan(luck: LuckLevel, saveId?: string, follow = false) {
   stop();
   const rev = revision;
   await ensureLists();
@@ -648,10 +603,10 @@ export async function computePlan(luck: LuckLevel, saveId?: string) {
     if (!goals.length) saveResult();
     return;
   }
-  set({ error: undefined, status: starting() });
+  set({ error: undefined, status: starting(), pendingKey: key });
   try {
     const resolved = await resolvePlotChoices(request, state.farming, api.worldSources);
-    if (rev === revision) start(resolved, rev, key, state.since);
+    if (rev === revision) start(resolved, rev, key, state.since, !follow);
   } catch (e) {
     fail(e, rev);
   }
@@ -661,7 +616,6 @@ export async function computePlan(luck: LuckLevel, saveId?: string) {
 // underneath it without being cancelled or having its answer overwritten.
 let preview: PlanState | undefined;
 let previewJob: AbortController | undefined;
-let previewPost = Promise.resolve();
 
 function updatePreview(patch: Partial<PlanState>) {
   if (!preview) return;
@@ -677,6 +631,7 @@ export function closePreview() {
 }
 
 export function previewQuestion(request: WorldPlanRequest) {
+  if (estimate && state.status && !state.status.finished) cancelPlan();
   previewJob?.abort();
   previewJob = new AbortController();
   const { signal } = previewJob;
@@ -684,8 +639,8 @@ export function previewQuestion(request: WorldPlanRequest) {
   updatePreview({ preview: true, special: true, since: undefined, request,
     result: undefined, computedFor: undefined, status: starting(), error: undefined });
   // Serialize POSTs only. Polling should never hold up a replacement preview.
-  const submit = previewPost.then(() => signal.aborted ? undefined : api.worldPreview(request));
-  previewPost = submit.then(() => {}, () => {});
+  const submit = submitting.then(() => signal.aborted ? undefined : api.worldPreview(request));
+  submitting = submit.then(() => {}, () => {});
   void submit.then(async job => {
     if (!job) return;
     const id = job.jobId;
@@ -713,17 +668,33 @@ export function previewQuestion(request: WorldPlanRequest) {
 /** Start a standalone plan or rerun a saved plan with live tracking. */
 export function runQuestion(request: WorldPlanRequest, since?: NamedPlan) {
   stop();
-  set({ special: true, request, since, result: undefined, computedFor: undefined, status: starting(), error: undefined });
+  set({ special: true, request, since, standaloneName: since?.name, result: undefined, computedFor: undefined, status: starting(), error: undefined });
   start(request, revision, undefined, since);
 }
 
-export function saveActivePlan(name: string, luck: LuckLevel) {
-  const { request, result, special } = state;
-  if (!request || !result) return;
-  const entry: NamedPlan = { name, savedAt: new Date().toISOString(), request, result,
-    editor: special ? undefined : capturePlan(state, luck) };
-  savePlan(entry);
-  set(special ? { since: entry } : { listName: name, since: entry });
+export function setPlanName(name: string) {
+  set(state.special ? { standaloneName: name } : { listName: name });
+}
+
+export function saveActivePlan(name: string, luck: LuckLevel, saveId?: string) {
+  const { special } = state;
+  const savedAt = new Date().toISOString();
+  // A changed goal or setting invalidates the previous estimate. Save
+  // the current editor separately until the user calculates it again.
+  const current = special || state.computedFor === planKey(state, luck, saveId);
+  let entry: SavedPlan;
+  if (current && state.request && state.result) {
+    entry = { name, savedAt, request: state.request, result: state.result,
+      editor: special ? undefined : capturePlan(state, luck) };
+  } else {
+    const request = !special && plannerRequest(activeGoals(state.goals, state.meta), state, luck);
+    if (!request) return false;
+    entry = { name, savedAt, request, editor: capturePlan(state, luck) };
+  }
+  if (!savePlan(entry)) return false;
+  const since = entry.result ? entry : undefined;
+  set(special ? { standaloneName: name, since } : { listName: name, since });
+  return true;
 }
 
 export function forgetDraft(draft: Draft) {
@@ -732,10 +703,10 @@ export function forgetDraft(draft: Draft) {
 
 // Keep legacy tab IDs stable while switching plans. The saved copy stays
 // untouched until the user explicitly saves the reconstructed editor.
-const recovered = new WeakMap<NamedPlan, PlanDocument>();
-function editorFor(entry: NamedPlan | Draft) {
+const recovered = new WeakMap<SavedPlan, PlanDocument>();
+function editorFor(entry: SavedPlan | Draft) {
   if ("standalone" in entry) return;
-  if (entry.editor) return entry.editor;
+  if (entry.editor) return separateGoals(entry.editor);
   if (!("request" in entry)) return;
   const cached = recovered.get(entry);
   if (cached) return cached;
@@ -747,45 +718,72 @@ function editorFor(entry: NamedPlan | Draft) {
   return editor;
 }
 
-function keepStandalone(drafts: Draft[], named: NamedPlan[]) {
+function keepStandalone(drafts: Draft[], named: SavedPlan[]) {
   if (!state.special || !state.request) return drafts;
   const request = JSON.stringify(state.request);
   if (named.some(p => JSON.stringify(p.request) === request)
       || drafts.some(d => "standalone" in d && JSON.stringify(d.standalone) === request)) return drafts;
-  return [{ standalone: state.request, name: state.since?.name, at: new Date().toISOString() }, ...drafts];
+  return [{ standalone: state.request, name: state.standaloneName, at: new Date().toISOString() }, ...drafts];
+}
+
+/** A saved estimate may predate Follow. Match the editor that started the current run. */
+export function followedPlan(named: SavedPlan[], trackingId?: string, saveId?: string) {
+  if (!trackingId) return;
+  const direct = named.find(p => p.result?.trackingId === trackingId);
+  if (direct || followed?.result.trackingId !== trackingId) return direct;
+  const key = followed.computedFor;
+  return [...named, ...state.drafts].find(entry => {
+    if (!("editor" in entry) || !entry.editor) return false;
+    const editor = separateGoals(entry.editor);
+    return planKey({ ...state, ...editor, hunting: editor.hunting }, editor.luck, saveId) === key;
+  });
 }
 
 // Opening the plan already being followed must not restart its counters.
-// Explicitly reopening a stopped plan, however, starts following again.
-export function openPlan(entry: NamedPlan | Draft, luck: LuckLevel, setLuck: (luck: LuckLevel) => void,
-    named: NamedPlan[], following: boolean) {
-  const saved = "request" in entry ? entry : named.find(p => p.name === entry.name);
+// Loading an estimate leaves Following alone until the user starts a run.
+export function openPlan(entry: SavedPlan | Draft, luck: LuckLevel, setLuck: (luck: LuckLevel) => void,
+    named: SavedPlan[], trackingId?: string, saveId?: string) {
+  const following = !!trackingId && state.result?.trackingId === trackingId;
+  const match = "request" in entry ? entry : named.find(p => p.name === entry.name);
+  const saved = match?.result ? match : undefined;
   const editor = editorFor(entry);
   const drafts = keepStandalone(state.drafts.filter(d => d !== entry), named);
   if (!editor) {
     const request = "standalone" in entry ? entry.standalone : saved?.request;
     if (!request) return;
     if (following && state.special && JSON.stringify(state.request) === JSON.stringify(request)) {
-      set({ since: saved });
+      set({ since: saved, standaloneName: entry.name });
       return;
     }
-    set({ drafts });
-    runQuestion(request, saved);
+    if ("request" in entry) {
+      stop();
+      set({ drafts, special: true, standaloneName: entry.name, request, result: entry.result, since: saved, computedFor: undefined, status: undefined, error: undefined });
+    } else {
+      stop();
+      set({ drafts, special: true, request, since: saved, standaloneName: entry.name, result: undefined, computedFor: undefined, status: starting(), error: undefined });
+      start(request, revision, undefined, saved, true);
+    }
     return;
   }
   const current = capturePlan(state, luck);
   const snapshot = planSignature(current);
   const same = (other?: PlanDocument) => other && planSignature(other) === snapshot;
-  const unchanged = same(editor);
-  if (state.goals.length && !unchanged && !named.some(p => same(p.editor ?? recovered.get(p)))
-      && !drafts.some(d => "editor" in d && same(d.editor))) {
+  const unchanged = same(editor) && entry.name === state.listName;
+  if (state.goals.length && !unchanged && !named.some(p => p.name === state.listName && same(p.editor ?? recovered.get(p)))
+      && !drafts.some(d => "editor" in d && d.name === state.listName && same(d.editor))) {
     drafts.unshift({ editor: current, name: state.listName, at: new Date().toISOString() });
   }
   const { luck: nextLuck, ...settings } = editor;
   const replace = state.special || !unchanged || !following;
   if (replace) {
     stop();
-    saveResult();
+    const key = planKey({ ...state, ...settings, hunting: settings.hunting }, nextLuck, saveId);
+    // Keep an active matching run across draft edits. A named snapshot is read-only until Follow.
+    if (trackingId && followed?.result.trackingId === trackingId && followed.computedFor === key) {
+      saveResult(followed);
+    } else if ("request" in entry) {
+      saveResult(entry.result ? { computedFor: key, request: entry.request, result: entry.result } : undefined);
+    }
     saveLists(settings);
     saveHunting(settings.hunting);
     try {
@@ -803,8 +801,7 @@ export function openPlan(entry: NamedPlan | Draft, luck: LuckLevel, setLuck: (lu
 }
 
 /** Standalone plans keep the ordered list available in the plan picker. */
-export function openGoalList(named: NamedPlan[]) {
+export function openGoalList(named: SavedPlan[]) {
   stop();
-  saveResult();
   set({ ...restoredGoals(), drafts: keepStandalone(state.drafts, named) });
 }

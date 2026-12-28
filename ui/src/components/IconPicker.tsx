@@ -29,6 +29,7 @@ export interface IconOption {
   dim?: boolean;
   /** Heading the option is listed under (options of a group should be next to each other). */
   group?: string;
+  title?: string;
 }
 
 interface IconPickerProps {
@@ -41,12 +42,14 @@ interface IconPickerProps {
   placeholder?: string;
   /** "row": icon + name button (option bars). "tile": a square slot with its label under the icon (toolbelt grid). */
   variant?: "row" | "tile";
-  /** Slot name for tiles. */
+  /** Slot name for tiles, or the field name for the row tooltip and search input. */
   label?: string;
   /** Marks a tile/row as changed from the save. */
   changed?: boolean;
   disabled?: boolean;
   title?: string;
+  /** Show a search field even for short lists. */
+  searchable?: boolean;
   /**
    * The list floats above everything (a portal) instead of under the button in place: for pickers inside a scrolling
    * panel or popup, which would clip it. Marked data-popover-keep, so a planner popover around it stays open.
@@ -77,6 +80,7 @@ export function IconPicker({
   changed,
   disabled,
   title,
+  searchable,
   portal = false,
 }: IconPickerProps) {
   const [open, setOpen] = useState(false);
@@ -86,6 +90,8 @@ export function IconPicker({
   const menuRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const current = options.find((o) => o.id === value);
+  // The browser preview uses root CSS zoom. Fixed portal coordinates are measured in viewport pixels.
+  const zoom = Number(document.documentElement.style.zoom) || 1;
   // Portal mode: placed by floating-ui (fixed, flipped / shifted / sized to the window); the list takes the height left.
   const { refs, floatingStyles } = useFloating({
     open: open && portal,
@@ -99,13 +105,17 @@ export function IconPicker({
       size({
         padding: MARGIN,
         apply({ availableHeight, rects, elements }) {
-          elements.floating.style.width = `${Math.max(rects.reference.width, 300)}px`;
+          elements.floating.style.width = `${Math.max(rects.reference.width / zoom, 300)}px`;
           elements.floating.style.setProperty(
             "--icon-picker-room",
-            `${Math.max(MIN_LIST, availableHeight)}px`,
+            `${Math.max(MIN_LIST, availableHeight / zoom)}px`,
           );
         },
       }),
+      zoom !== 1 && {
+        name: "cssZoom",
+        fn: ({ x, y }) => ({ x: x / zoom, y: y / zoom }),
+      },
     ],
   });
 
@@ -121,7 +131,13 @@ export function IconPicker({
       )
         setOpen(false);
     };
-    const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    const esc = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      setOpen(false);
+      ref.current?.querySelector("button")?.focus();
+    };
     const other = (e: Event) =>
       (e as CustomEvent<HTMLDivElement | null>).detail !== ref.current &&
       setOpen(false);
@@ -157,18 +173,19 @@ export function IconPicker({
     return () => window.removeEventListener("resize", fit);
   }, [open, portal]);
 
+  const showSearch = searchable || options.length > 10;
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return q
-      ? options.filter(
-          (o) =>
-            o.name.toLowerCase().includes(q) ||
-            (o.group ?? "").toLowerCase().includes(q),
-        )
-      : options;
-  }, [options, query]);
+    if (!q || !open || !showSearch) return options;
+    const terms = q.split(/\s+/);
+    return options.filter(o => {
+      const text = [o.name, o.group].join(" ").toLowerCase();
+      return terms.every(term => text.includes(term));
+    });
+  }, [options, query, open, showSearch]);
 
   const pick = (id: string | undefined) => {
+    ref.current?.querySelector("button")?.focus({ preventScroll: true });
     onChange(id);
     setOpen(false);
     setQuery("");
@@ -188,16 +205,20 @@ export function IconPicker({
         ref={refs.setReference}
         type="button"
         className="icon-picker-button"
+        aria-haspopup="listbox"
+        aria-expanded={open}
         disabled={disabled}
         title={
           title ??
           (current ? `${label ? `${label}: ` : ""}${current.name}` : label)
         }
         onClick={() => {
-          if (!open)
+          if (!open) {
+            setQuery("");
             window.dispatchEvent(
               new CustomEvent(OPEN_EVENT, { detail: ref.current }),
             );
+          }
           setOpen(!open);
         }}
       >
@@ -250,19 +271,38 @@ export function IconPicker({
             {label && variant === "tile" ? (
               <div className="icon-picker-menu-title">{label}</div>
             ) : null}
-            {options.length > 10 ? (
+            {showSearch ? (
               <input
                 className="input icon-picker-search"
                 autoFocus
                 placeholder="Search…"
+                aria-label={label ? "Search " + label : "Search"}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={e => {
+                  if (e.nativeEvent.isComposing || !shown.length) return;
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    pick(shown[0].id);
+                  } else if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    listRef.current?.querySelector<HTMLButtonElement>('[role="option"]')?.focus();
+                  }
+                }}
               />
             ) : null}
             <div
               ref={listRef}
               className="icon-picker-list"
               style={portal ? undefined : { maxHeight: place.listMax }}
+              onKeyDown={e => {
+                if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+                e.preventDefault();
+                const buttons = Array.from(e.currentTarget.querySelectorAll("button"));
+                const next = buttons.indexOf(e.target as HTMLButtonElement) + (e.key === "ArrowDown" ? 1 : -1);
+                if (next < 0) menuRef.current?.querySelector("input")?.focus();
+                else buttons[next]?.focus();
+              }}
             >
               {noneLabel !== undefined ? (
                 <button
@@ -290,6 +330,7 @@ export function IconPicker({
                   key={o.id}
                   type="button"
                   role="option"
+                  title={o.title}
                   aria-selected={o.id === value}
                   className={[
                     "icon-picker-option",

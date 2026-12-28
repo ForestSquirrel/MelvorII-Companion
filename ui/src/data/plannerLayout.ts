@@ -15,10 +15,12 @@ export interface PlannerLayout {
   openOn: "overview" | "last";
   /** Steps grouped in phases (Gather → Process → Make, Fight, Buy); off: one list. */
   phases: boolean;
-  /** The Steps view's side column (materials, levels, what the goal leaves). */
+  /** Whether the shared Steps and Tree sidebar is expanded. */
   side: boolean;
   /** Tighter step rows. */
   compact: boolean;
+  dawnline: "topbar" | "plan" | "off";
+  progressOpen: boolean;
 }
 
 const LAYOUT_KEY = "planner.layout";
@@ -26,7 +28,10 @@ const VIEWS_KEY = "planner.viewByGoal";
 /** The view every goal shared before views were per goal: now the default view. */
 const OLD_VIEW_KEY = "planner.view";
 
-const DEFAULTS: PlannerLayout = { defaultView: "steps", openOn: "last", phases: true, side: true, compact: false };
+const DEFAULTS: PlannerLayout = {
+  defaultView: "steps", openOn: "last", phases: true, side: true, compact: false,
+  dawnline: "topbar", progressOpen: false,
+};
 
 function isView(v: unknown): v is PlannerView {
   return v === "tree" || v === "steps" || v === "materials";
@@ -58,6 +63,8 @@ function loadLayout(): PlannerLayout {
     phases: p.phases !== false,
     side: p.side !== false,
     compact: p.compact === true,
+    dawnline: p.dawnline === "plan" || p.dawnline === "off" ? p.dawnline : DEFAULTS.dawnline,
+    progressOpen: p.progressOpen === true,
   };
 }
 

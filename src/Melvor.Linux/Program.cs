@@ -269,7 +269,7 @@ internal static class Program
     private static string? PickFolder(PhotinoWindow? window, string kind, string? start)
     {
         if (window is null) return null;
-        string title = kind == "game"
+        string title = kind == "diagnostics" ? "Choose where to save the encrypted diagnostic ZIP" : kind == "game"
             ? $"Select the Melvor Idle 2 install folder (the one containing {GameExtractor.BinaryName})"
             : "Select the Melvor Idle 2 save folder";
         var picked = window.ShowOpenFolder(title, start is not null && Directory.Exists(start) ? start : null);

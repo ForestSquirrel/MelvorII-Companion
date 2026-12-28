@@ -48,6 +48,10 @@ public sealed class SaveFile
     /// </summary>
     public const int NewestKnownVersion = 34;
 
+    // Keep the original payload with this read. Reopening its path after a calculation could get a later autosave.
+    private byte[]? _compressed;
+    public ReadOnlyMemory<byte> CompressedSnapshot() => _compressed;
+
     public int Version { get; }
     public SaveHeader Header { get; }
     /// <summary>entityId → componentId → raw region bytes.</summary>
@@ -63,8 +67,10 @@ public sealed class SaveFile
     /// <summary>Loads a .sav file, or a text file containing an export string (base64 of the .sav).</summary>
     public static SaveFile Load(string path)
     {
-        byte[] raw = ReadShared(path);
-        return Parse(Decompress(MaybeBase64(raw)));
+        byte[] compressed = MaybeBase64(ReadShared(path));
+        var save = Parse(Decompress(compressed));
+        save._compressed = compressed;
+        return save;
     }
 
     /// <summary>The game rewrites the save every few seconds; open with sharing and retry briefly.</summary>
@@ -98,15 +104,19 @@ public sealed class SaveFile
     /// Raw Brotli without an end-of-stream marker (the game Flushes but never disposes its BrotliStream).
     /// Read until the input runs out and accept what was produced.
     /// </summary>
-    public static byte[] Decompress(byte[] compressed)
+    public static byte[] Decompress(byte[] compressed, int maxBytes = int.MaxValue)
     {
         using var input = new BrotliStream(new MemoryStream(compressed), CompressionMode.Decompress);
-        using var output = new MemoryStream(compressed.Length * 12);
+        using var output = new MemoryStream((int)Math.Min(maxBytes, compressed.Length * 12L));
         var buf = new byte[81920];
         try
         {
             int n;
-            while ((n = input.Read(buf)) > 0) output.Write(buf, 0, n);
+            while ((n = input.Read(buf)) > 0)
+            {
+                if (output.Length + n > maxBytes) throw new IOException("Save exceeds decompression limit.");
+                output.Write(buf, 0, n);
+            }
         }
         catch (InvalidDataException) when (output.Length > 0)
         {
@@ -137,7 +147,9 @@ public sealed class SaveFile
         for (int i = 0; i < entityCount; i++)
         {
             string entityId = r.ReadString();
-            byte[] region = r.ReadBytes(r.ReadInt32());
+            int length = r.ReadInt32();
+            if (length < 0 || length > data.Length - r.BaseStream.Position) throw new InvalidDataException("Invalid entity length.");
+            byte[] region = r.ReadBytes(length);
             entities[entityId] = ReadComponents(region, entityId);
         }
         return new SaveFile(version, header, entities);

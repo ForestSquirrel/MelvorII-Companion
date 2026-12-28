@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
+import { PlannerDeleteDialog } from "./PlannerDeleteDialog";
+import { DiagnosticButton } from "../shell/Diagnostics";
 import type { QuickQuestion } from "./NextStepsScreen";
 import { huntingSummary } from "../data/worldPlans";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { LoadoutOptions } from "../components/combat/LoadoutOptions";
-import type { CalcSkill } from "../api/types";
+import type { CalcSkill, PlanGoal } from "../api/types";
 import { useGameData } from "../data/GameDataContext";
 import {
-  addGoalTab,
-  addTargets,
   clearPlan,
   moveTab,
   selectTab,
@@ -21,8 +21,7 @@ import {
   type PlanTab,
 } from "../data/planStore";
 import { setPlannerLayout, usePlannerLayout, type PlannerView } from "../data/plannerLayout";
-import { worldGoal } from "../data/plannerRequest";
-import { GOAL_KINDS, newGoal, openTargetEditor, planHours, tabName, type TabStats } from "./plannerLogic";
+import { GOAL_KINDS, newGoal, planHours, tabName, type TabStats } from "./plannerLogic";
 import { Select } from "../components/Select";
 
 // ---- popover ------------------------------------------------------------------------------------------------------
@@ -51,12 +50,30 @@ export function Popover({
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLSpanElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = panel.current;
+    if (!open || !el) return;
+    const resize = () => {
+      const rect = el.getBoundingClientRect();
+      const scale = rect.height / el.offsetHeight || 1;
+      el.style.maxHeight = Math.min(520, Math.max(80, (window.innerHeight - rect.top - 10) / scale)) + "px";
+    };
+    resize();
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, [open]);
   useEffect(() => {
     if (!open) return;
     // Floating lists rendered elsewhere (an item picker's results) mark themselves data-popover-keep: still "inside".
     const down = (e: MouseEvent) =>
       ref.current && !ref.current.contains(e.target as Node) && !(e.target as Element).closest?.("[data-popover-keep]") && setOpen(false);
-    const key = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOpen(false);
+        ref.current?.querySelector("button")?.focus();
+      }
+    };
     document.addEventListener("mousedown", down);
     window.addEventListener("keydown", key);
     return () => {
@@ -70,7 +87,7 @@ export function Popover({
         {label}
       </button>
       {open ? (
-        <div className={`planner-pop-panel planner-pop-panel--${align}${panelClass ? ` ${panelClass}` : ""}`} role="menu">
+        <div ref={panel} className={`planner-pop-panel planner-pop-panel--${align}${panelClass ? ` ${panelClass}` : ""}`} role="menu">
           {children(() => setOpen(false))}
         </div>
       ) : null}
@@ -80,21 +97,34 @@ export function Popover({
 
 // ---- plan options -------------------------------------------------------------------------------------------------
 
-export function PlanOptions({
-  onBest,
-  onLists,
-  onFarming,
-  onHunting,
-}: {
-  /** Turning "always best loadout" on asks first. */
-  onBest: () => void;
+export function PlanSearchOptions({ onBest }: { onBest: () => void }) {
+  const plan = usePlan();
+  return <div className="plan-search-options">
+    <label className="planner-pop-check" data-help="planner.alwaysBest" title="Search owned gear for each fight. This can add several minutes.">
+      <input type="checkbox" checked={plan.alwaysBestLoadout}
+        onChange={e => e.target.checked ? onBest() : setAlwaysBestLoadout(false)} />
+      Always use best loadout
+    </label>
+    <label className="planner-pop-check" data-help="planner.upgrades" title="Compare gear, shop, Astrology and Guild upgrades. This can add several minutes.">
+      <input type="checkbox" checked={!plan.rules.quickPlan} onChange={e => setRules({ quickPlan: !e.target.checked })} />
+      Compare skilling upgrades
+    </label>
+  </div>;
+}
+
+export function PlanOptions({ onLists, onFarming, onHunting }: {
   onLists: () => void;
   onFarming: () => void;
   onHunting: () => void;
 }) {
   const plan = usePlan();
   const { lookup } = useGameData();
-  return (
+  const [clearing, setClearing] = useState(false);
+  return (<>
+    {clearing && <PlannerDeleteDialog action="Clear all goals" cancel={() => setClearing(false)}
+      confirm={() => { clearPlan(); setClearing(false); }}>
+      Remove every goal from the open plan? Saved copies stay available.
+    </PlannerDeleteDialog>}
     <Popover label="Plan options ▾" data-help="planner.options" panelClass="planner-options">
       {(close) => (
         <>
@@ -103,14 +133,6 @@ export function PlanOptions({
             <input type="checkbox" checked={plan.rules.freeInputs} onChange={e => setRules({ freeInputs: e.target.checked })} />
             Unlimited training supplies
           </label>}
-          <label className="planner-pop-check" data-help="planner.alwaysBest">
-            <input type="checkbox" aria-describedby="planner-gear-time" checked={plan.alwaysBestLoadout}
-              onChange={(e) => (e.target.checked ? (close(), onBest()) : setAlwaysBestLoadout(false))} />
-            Always use best loadout
-          </label>
-          <p id="planner-gear-time" className="planner-pop-hint planner-gear-time">
-            Can add several minutes to planning.
-          </p>
           <label className="planner-pop-check" data-help="planner.protect">
             <input type="checkbox" checked={plan.rules.protectLocked} onChange={e => setRules({ protectLocked: e.target.checked })} />
             Protect locked bank items
@@ -146,6 +168,7 @@ export function PlanOptions({
           <button type="button" className="planner-pop-item" data-help="planner.farming" onClick={() => (close(), onFarming())}>
             Farming &amp; ranching
           </button>
+          <DiagnosticButton close={close} />
           {plan.goals.length ? (
             <button
               type="button"
@@ -153,7 +176,7 @@ export function PlanOptions({
               data-help="planner.clear"
               onClick={() => {
                 close();
-                if (window.confirm("Remove every goal from the plan?")) clearPlan();
+                setClearing(true);
               }}
             >
               Clear all goals
@@ -162,10 +185,10 @@ export function PlanOptions({
         </>
       )}
     </Popover>
-  );
+  </>);
 }
 
-/** How the Planner looks (saved for you): default view, the tab it opens on, phases, side column, compact rows. */
+/** How the Planner looks (saved for you): default view, the tab it opens on, phases, compact rows. */
 function LayoutOptions() {
   const l = usePlannerLayout();
   return (
@@ -191,12 +214,17 @@ function LayoutOptions() {
         Group steps in phases
       </label>
       <label className="planner-pop-check">
-        <input type="checkbox" checked={l.side} onChange={(e) => setPlannerLayout({ side: e.target.checked })} />
-        Side column in Steps
-      </label>
-      <label className="planner-pop-check">
         <input type="checkbox" checked={l.compact} onChange={(e) => setPlannerLayout({ compact: e.target.checked })} />
         Compact rows
+      </label>
+      <label className="planner-pop-row" data-help="planner.dawnline">
+        Dawnline
+        <Select value={l.dawnline} aria-label="Dawnline" onChange={v =>
+          setPlannerLayout({ dawnline: v === "plan" || v === "off" ? v : "topbar" })}>
+          <option value="topbar">Behind the cat</option>
+          <option value="plan">In the plan</option>
+          <option value="off">Off</option>
+        </Select>
       </label>
     </div>
   );
@@ -214,18 +242,16 @@ const questionMode = {
 } as const;
 type Ask = (mode: QuickQuestion, title: string, standalone: boolean) => void;
 
-export function GoalChoices({ skills, tab, ask, close }: {
-  skills: CalcSkill[]; tab?: string; ask?: Ask; close?: () => void;
+export function GoalChoices({ skills, ask, close, create }: {
+  skills: CalcSkill[]; create: (goal: PlanGoal) => void; ask?: Ask; close?: () => void;
 }) {
   const [preview, setPreview] = useState(false);
-  const options = GOAL_KINDS.map(([kind, text]) => <button key={kind} type="button" className="planner-pop-item" aria-label={text}
-    data-help={preview ? "planner.question" : "planner.add"} disabled={!skills.length && (kind === "action" || kind === "level")} onClick={() => {
+  const options = GOAL_KINDS.map(([kind, text]) => preview && kind === "guildrank" ? null : <button key={kind} type="button" className="planner-pop-item" aria-label={text}
+    data-help={preview ? "planner.question" : "planner.add"} disabled={!skills.length && (kind === "action" || kind === "level" || kind === "guildrank")} onClick={() => {
       close?.();
-      if (preview && ask) return ask(questionMode[kind], text, false);
+      if (preview && ask && kind !== "guildrank") return ask(questionMode[kind], text, false);
       const goal = newGoal(kind, skills);
-      if (tab) addTargets(tab, [goal]);
-      else addGoalTab([goal]);
-      if (!worldGoal(goal)) openTargetEditor(goal.id);
+      create(goal);
     }}>{text}</button>);
   if (!ask) return options;
   return <div className="wm-stack">
@@ -247,23 +273,21 @@ export function GoalChoices({ skills, tab, ask, close }: {
 }
 
 export function AddGoalMenu({
-  skills, ask,
+  skills, ask, create,
   label = "+ Add goal ▾",
   className = "btn btn--primary",
-  tab,
   align = "right",
   "data-help": help,
 }: {
-  skills: CalcSkill[]; ask?: Ask;
+  skills: CalcSkill[]; create: (goal: PlanGoal) => void; ask?: Ask;
   label?: ReactNode;
   className?: string;
-  tab?: string;
   align?: "left" | "right";
   "data-help": string;
 }) {
   return (
     <Popover label={label} className={className} align={align} data-help={help} panelClass={ask ? "journey-picker" : undefined}>
-      {close => <GoalChoices skills={skills} ask={ask} tab={tab} close={close} />}
+      {close => <GoalChoices skills={skills} create={create} ask={ask} close={close} />}
     </Popover>
   );
 }

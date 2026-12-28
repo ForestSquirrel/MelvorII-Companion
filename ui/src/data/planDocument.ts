@@ -7,6 +7,24 @@ type PlanSettings = Pick<PlanState, "goals" | "meta" | "tab" | "rules" | "huntin
   | "mergeShared" | "fightSupplies" | "alwaysBestLoadout" | "whitelist" | "blacklist">;
 export type PlanDocument = PlanSettings & { luck: LuckLevel };
 
+/** Older editors stored several goals under a single tab. Keep the import group
+ * for replacing a Mastery task, but give each goal independent settings. */
+export function separateGoals<T extends Pick<PlanSettings, "goals" | "meta" | "tab">>(plan: T): T {
+  const { goals, meta, tab } = plan;
+  if (!goals.some(g => g.group && meta[g.group] && !meta[g.id])) return plan;
+  const settings: PlanSettings["meta"] = {};
+  const seen = new Map<string, number>();
+  for (const goal of goals) {
+    const group = goal.group ?? goal.id;
+    const value = meta[goal.id] ?? meta[group];
+    if (!value) continue;
+    const index = (seen.get(group) ?? 0) + 1;
+    seen.set(group, index);
+    settings[goal.id] = index > 1 && value.name ? { ...value, name: value.name + " " + index } : value;
+  }
+  return { ...plan, meta: settings, tab: goals.find(g => g.group === tab)?.id ?? tab };
+}
+
 export function capturePlan(plan: PlanSettings, luck: LuckLevel): PlanDocument {
   const { goals, meta, tab, rules, hunting, farming, loadout, mergeShared, fightSupplies,
     alwaysBestLoadout, whitelist, blacklist } = plan;
@@ -17,7 +35,7 @@ export function capturePlan(plan: PlanSettings, luck: LuckLevel): PlanDocument {
 // Neither the selected tab nor the order of properties in a migrated
 // document should start a fresh tracker.
 export function planSignature(plan: PlanDocument) {
-  return JSON.stringify(capturePlan({ ...plan, tab: "" }, plan.luck));
+  return JSON.stringify(capturePlan({ ...separateGoals(plan), tab: "" }, plan.luck));
 }
 
 const combat = ["attack", "strength", "defence", "hitpoints", "ranged", "magic", "prayer", "slayer"];
@@ -50,18 +68,19 @@ export function recoverPlan(req: WorldPlanRequest, newId: () => string): PlanDoc
         return { ...base, kind: g.mode, item: g.item, quantity: g.quantity };
       case "actions": return { ...base, kind: "action", skill: g.skill, count: g.count,
         ...(g.rows.length === 1 ? { rowId: g.rows[0] } : { rows: g.rows }) };
+      case "guildrank": return { ...base, kind: "guildrank", skill: g.skill, rankId: g.rankId };
       case "technique": return { ...base, kind: "technique", technique: g.technique, target: g.targetLevel };
       case "kills": return { ...base, kind: "kill", count: g.count, measure: g.measure, minHit: g.minHit,
         style: g.style, stance: g.stance, enemies: [...new Set([...(g.enemy ? [g.enemy] : []), ...g.enemies ?? []])] };
       case "goal": return combat.includes(g.skill) || g.trainAt || g.trainWith?.length
         ? { ...base, kind: "combat", skills: [g.skill, ...g.trainWith ?? []].map(skillId), target: g.targetLevel, trainAt: g.trainAt }
-        : { ...base, kind: "level", skill: g.skill, target: g.targetLevel, rows: g.rows,
+        : { ...base, kind: "level", skill: g.skill, target: g.targetLevel, rows: g.rows, openingRow: g.openingRow,
           method: g.rows?.length ? "chosen" : g.fastestXp ? "fastest" : "selfsufficient" };
     }
   });
   return {
     goals, meta: {}, tab: goals[0].id, luck: req.luck ?? "Practical",
-    rules: { protectLocked: !!req.protectLocked, keep: req.keep ?? {}, combatSuppliers: !!req.combatSuppliers,
+    rules: { quickPlan: !!req.quickPlan, protectLocked: !!req.protectLocked, keep: req.keep ?? {}, combatSuppliers: !!req.combatSuppliers,
       gatherPlanting: !!req.gatherPlanting, gatherUpkeep: !!req.gatherUpkeep, repairPastures: !!req.repairPastures,
       freeInputs: req.freeInputs },
     farming: {}, hunting: sequence.flatMap(g => "hunting" in g && g.hunting ? [g.hunting] : [])[0],

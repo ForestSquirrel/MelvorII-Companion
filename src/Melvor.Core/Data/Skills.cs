@@ -34,7 +34,6 @@ public sealed class Skills
 
     private readonly Dictionary<(string Type, string Id), string> _bySource = [];
     private readonly HashSet<string> _listedTypes = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _shopListed = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _majorConstellations = new(StringComparer.Ordinal);
     private readonly GameData _data;
 
@@ -54,9 +53,6 @@ public sealed class Skills
             _listedTypes.Add(type);
             foreach (var e in g) _bySource.TryAdd((type, e.TargetId), g.Key);
         }
-        // ShopEntityConfig.Purchases: what the shop sells; other ShopPurchase objects (old Cowhide, tools…) never show.
-        foreach (var e in index.RawEdges.Where(e => e.SourceType == GameData.EntityConfigType && e.Path == "Purchases[].Id"))
-            _shopListed.Add(e.TargetId);
         // Every constellation has a "Major 2". A recipe lock needs the constellation too.
         foreach (var e in index.RawEdges.Where(e => e.SourceType == "AstrologyConstellation" && e.Path == "MajorNodes[]"))
             _majorConstellations[e.TargetId] = e.SourceId;
@@ -64,7 +60,7 @@ public sealed class Skills
 
     /// <summary>A shop purchase the data holds but no shop lists (ShopEntityConfig.Purchases), so the game never offers it.</summary>
     public bool IsUnsold(string sourceType, string sourceId) =>
-        sourceType == "ShopPurchase" && _shopListed.Count > 0 && !_shopListed.Contains(sourceId);
+        sourceType == "ShopPurchase" && _data.IsUnsold(sourceId);
 
     public string? SkillOf(string sourceType, string sourceId) =>
         _bySource.TryGetValue((sourceType, sourceId), out var s) ? s : TypeDefaults.GetValueOrDefault(sourceType);

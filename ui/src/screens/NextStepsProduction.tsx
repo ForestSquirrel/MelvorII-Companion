@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: MIT
 import { api } from "../api/client";
 import { iconUrl } from "../api/icons";
-import type { PlanQuantity, WorldGoalSkill, WorldProduction, WorldProductionStep } from "../api/types";
+import type { WorldGoalSkill, WorldProduction, WorldProductionStep } from "../api/types";
 import type { TrainingLink } from "../data/Navigation";
 import { CandidateGear } from "../components/combat/CandidateGear";
 import { IconPicker } from "../components/IconPicker";
 import { ItemPicker } from "../components/PlannerItemPicker";
-import { Select } from "../components/Select";
+import { ActionPicker, SkillPicker, techniqueChoices } from "./PlannerPickers";
 import { useFetch } from "../data/useFetch";
 import { formatLevel, formatNumber } from "../lib/format";
 import { fightSetup, taskProgress, taskUnit as goalUnit, techniqueGoal, type TechniqueChoice } from "../data/worldPlans";
-import { materialCount } from "./plannerLogic";
+import { Bill } from "./PlannerBill";
 import { productionBill } from "./plannerRoute";
 
 export function TechniqueInputs({ value, onChange, saveReadAt, next }: {
@@ -20,25 +20,19 @@ export function TechniqueInputs({ value, onChange, saveReadAt, next }: {
   next?: boolean;
 }) {
   const table = useFetch(() => api.calc("agility", {}), `next-techniques-${saveReadAt}`);
-  const techniques = new Map<string, { id: string; name: string; level: number; cap: number }>();
-  for (const row of table.value?.rows ?? []) for (const p of row.progress ?? []) {
-    if (p.target.type === "AgilityTechnique") techniques.set(p.target.id, { id: p.target.id, name: p.target.name, level: p.level, cap: p.cap });
-  }
-  const selected = value && techniques.get(value.id);
+  const techniques = techniqueChoices(table.value?.rows ?? []);
+  const selected = techniques.find(t => t.id === value?.id);
   return (
     <div className="next-production">
-      <label className="field field--inline" data-help="next.technique">
+      <div className="field field--inline" data-help="next.technique">
         <span className="field-label">Technique</span>
-        <Select aria-label={next ? "Next Agility technique" : "Agility technique"} value={value?.id ?? ""} onChange={(v) => {
-          const t = techniques.get(String(v));
-          if (t) onChange({ id: t.id, name: t.name, cap: t.cap, target: Math.min(t.cap, t.level + 1) });
-        }}>
-          {!value && <option value="">{table.loading ? "Loading…" : "Choose a technique"}</option>}
-          {value && !selected && <option value={value.id}>{value.name}</option>}
-          {[...techniques.values()].sort((a, b) => a.name.localeCompare(b.name)).map((t) =>
-            <option key={t.id} value={t.id}>{t.name} ({t.level} / {t.cap})</option>)}
-        </Select>
-      </label>
+        <IconPicker portal searchable label={next ? "Next Agility technique" : "Agility technique"}
+          value={value?.id} options={techniques} disabled={!techniques.length}
+          placeholder={value?.name ?? (table.loading ? "Loading…" : "Choose a technique")} onChange={id => {
+            const t = techniques.find(option => option.id === id);
+            if (t && id !== value?.id) onChange({ id: t.id, name: t.name, cap: t.cap, target: Math.min(t.cap, t.level + 1) });
+          }} />
+      </div>
       {value && <label className="field field--inline" data-help="next.techniqueLevel">
         <span className="field-label">to level</span>
         <input aria-label={next ? "Next technique level" : "Technique level"} className="input next-num" type="number"
@@ -140,12 +134,11 @@ export function ActionInputs({ value, onChange, skills, saveReadAt, next }: {
   const { skill, rows, count } = value;
   return (
     <div className="next-production">
-      <label className="field field--inline" data-help="next.actionSkill">
+      <div className="field field--inline" data-help="next.actionSkill">
         <span className="field-label">Skill</span>
-        <Select aria-label={next ? "Next action skill" : "Action skill"} value={skill} onChange={(v) => onChange({ ...value, skill: String(v), rows: [] }, [])}>
-          {skills.filter((s) => !s.combat).map((s) => <option key={s.key} value={s.key}>{`${s.name} (${s.level})`}</option>)}
-        </Select>
-      </label>
+        <SkillPicker label={next ? "Next action skill" : "Action skill"} skills={skills.filter(s => !s.combat)}
+          value={skill} onChange={key => onChange({ ...value, skill: key, rows: [] }, [])} />
+      </div>
       <ActivityRows skill={skill} rows={rows} saveReadAt={saveReadAt} onChange={(ids, names) => onChange({ ...value, rows: ids }, names)}>
         <label className="field field--inline" data-help="next.actionCount">
           <span className="field-label">Actions</span>
@@ -169,16 +162,14 @@ function ActivityRows({ skill, rows, onChange, saveReadAt, training, children }:
   const choices = table.value?.skill === skill ? table.value.rows : [];
   const change = (ids: string[]) => onChange(ids, ids.map(id => choices.find(r => r.id === id)?.name ?? id));
   const selected = rows.map((id) => choices.find((r) => r.id === id));
-  const options = choices.filter((r) => !rows.includes(r.id)).map((r) => ({
-    id: r.id, name: r.name, icon: r.icon, dim: !r.unlocked,
-    sub: [r.group, `Level ${r.levelRequired}`, r.unlocked ? undefined : "Locked"].filter(Boolean).join(" · "),
-  }));
+  const options = choices.filter(r => !rows.includes(r.id));
   return (
     <>
       <div className="field field--inline next-guild-task" data-help="next.actionRows">
         <span className="field-label">{training ? "Train with" : "Activity"}</span>
-        <IconPicker key={skill} placeholder={table.loading ? "Loading…" : rows.length ? "Add another choice" : "Choose an activity"}
-          disabled={!options.length} options={options} onChange={(id) => id && change([...rows, id])} />
+        <ActionPicker key={skill} rows={options} loading={table.loading}
+          placeholder={rows.length ? "Add another choice" : "Choose an activity"}
+          onPick={row => change([...rows, row.id])} />
       </div>
       {children}
       {table.error && <p className="next-out">{table.error}</p>}
@@ -235,6 +226,7 @@ export function ItemInputs({ value, onChange, scratch, next, sale }: {
 
 export function productTitle(goal: WorldProduction, progress = false): string {
   const count = `${progress ? `${formatNumber(goal.done)} / ` : ""}${formatNumber(goal.target)}`;
+  if (goal.rankId) return goal.name + " · " + count + " Guild points";
   if (goal.sale) return `Sell ${count} × ${goal.name}`;
   if (goal.guild) {
     const { skill, label } = goal.guild;
@@ -262,10 +254,6 @@ export function ProductionNote({ goal }: { goal: WorldProduction }) {
   );
 }
 
-function quantities(items: PlanQuantity[]) {
-  return items.map(({ item, quantity }) => `${materialCount(quantity)} × ${item.name}`).join(", ");
-}
-
 // A Golden Starfall can be far below 0.1% per study.
 export function studyChance(p: number) {
   return p.toLocaleString(undefined, { style: "percent", maximumSignificantDigits: 4 });
@@ -276,16 +264,16 @@ export function ProductionDetails({ step, unit: taskUnit, technique, hunting }: 
   if (step.hunt) {
     const h = step.hunt;
     return (
-      <details className="next-loot" data-help="next.journal">
-        <summary>
+      <div className="wm-stack" data-help="next.journal">
+        <strong>
           {h.training ? "Training" : "Journal"} · {h.fromLevel === h.toLevel ? `level ${h.toLevel}` : `level ${h.fromLevel} → ${h.toLevel}`}
           {h.found && ` · ${h.found.name}`} · {formatNumber(step.actions)} {step.actions === 1 ? "catch" : "catches"}
-        </summary>
+        </strong>
         <div><strong>Journal XP</strong> {formatNumber(h.fromXp)} → {formatNumber(h.toXp)}</div>
         <div>{formatNumber(h.tracks)} tracking {h.tracks === 1 ? "step" : "steps"} · {formatNumber(h.attempts)} trap {h.attempts === 1 ? "attempt" : "attempts"}</div>
-        {!!ready.length && <div><strong>Have ready</strong> {quantities(ready)}</div>}
-        {!!step.products.length && <div><strong>In this example</strong> {quantities(step.products)}</div>}
-      </details>
+        <Bill label="Have ready" lines={ready} />
+        <Bill label="In this example" lines={step.products} />
+      </div>
     );
   }
   const unit = step.conversion ? "use" : hunting ? "catch" : "action";
@@ -307,13 +295,13 @@ export function ProductionDetails({ step, unit: taskUnit, technique, hunting }: 
   const expected = rolled ? step.products.filter((q) => q.item.id !== rolled.id) : step.products;
   if (!techniques?.length && !rolled && !step.products.length && !ready.length) return <div className="planner-hint">{label}</div>;
   return (
-    <details className="next-loot" data-help="next.materials">
-      <summary>{label} · {techniques?.length ? "Technique XP & materials" : "Materials"}</summary>
+    <div className="wm-stack" data-help="next.materials">
+      <strong>{label} · {techniques?.length ? "Technique XP & materials" : "Materials"}</strong>
       {!!techniques?.length && <div><strong>{technique ? "Technique XP" : "Toward the task"}</strong> {techniques.map(({ item, quantity }) =>
         `${item.name} +${formatNumber(Number(quantity.toFixed(2)))} XP`).join(", ")}</div>}
-      {!!ready.length && <div><strong>Have ready</strong> {quantities(ready)}</div>}
+      <Bill label="Have ready" lines={ready} />
       {rolled && <div><strong>In this example</strong> {formatNumber(step.products.find((q) => q.item.id === rolled.id)?.quantity ?? 0)} × {rolled.name}</div>}
-      {!!expected.length && <div><strong>Expected output</strong> {quantities(expected)}</div>}
-    </details>
+      <Bill label="Expected output" lines={expected} />
+    </div>
   );
 }

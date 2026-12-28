@@ -22,14 +22,14 @@ export function LocationCrumbs({ paths }: { paths?: string[][] }) {
 /** One way to get / use an item: source, amount and odds, inputs, location, requirement. */
 export function EdgeRow({ edge }: { edge: IndexEdge }) {
   return (
-    <div className={edge.unavailable ? "edge-row edge-row--unavailable" : "edge-row"}>
+    <div className={edge.unavailable || edge.purchased ? "edge-row edge-row--unavailable" : "edge-row"}>
       <div className="edge-main">
         <ObjectRefChip
           objectRef={edge.source}
           quantity={edge.quantity}
           quantityMax={edge.quantityMax}
           chance={edge.chance}
-          muted={edge.unavailable !== undefined}
+          muted={edge.unavailable !== undefined || edge.purchased}
           jump={edge.jump}
         />
         {edge.inputs && edge.inputs.length > 0 ? (
@@ -51,9 +51,9 @@ export function EdgeRow({ edge }: { edge: IndexEdge }) {
           </span>
         ) : null}
         {edge.requirement ? <span className="edge-req">{edge.requirement}</span> : null}
-        {edge.unavailable ? (
+        {edge.purchased ? <span className="edge-unavailable">Purchased</span> : edge.unavailable ? (
           <span className="edge-unavailable" title={edge.unavailable}>
-            Not available
+            {edge.source.type === "ShopPurchase" ? "Not sold in this version" : "Not available"}
           </span>
         ) : null}
       </div>

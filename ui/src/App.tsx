@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import { DiagnosticProvider } from "./shell/Diagnostics";
 import { useCallback, useState } from "react";
 import type { ItemSummary } from "./api/types";
 import { AcquisitionTreeScreen } from "./screens/AcquisitionTreeScreen";
@@ -32,7 +33,9 @@ export default function App() {
   }
   return (
     <GameDataProvider mode={host.mode} status={host.status}>
-      <Main host={host} />
+      <DiagnosticProvider enabled={host.mode === "host"}>
+        <Main host={host} />
+      </DiagnosticProvider>
     </GameDataProvider>
   );
 }

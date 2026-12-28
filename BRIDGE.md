@@ -126,9 +126,59 @@ How to handle it:
 | `GET /api/update[?force=true]`, `POST /api/update/apply` | Update check against GitHub's latest release (`UpdateInfo`; cached 6 h, only called while the UI's "Check for updates" setting is on); apply hands the verified plan to the app's updater, which closes and restarts the app (`StartUpdate` in `ToolHostOptions`; absent in the CLI) |
 | `GET /api/paths`, `PUT /api/paths`, `POST /api/paths/browse`, `POST /api/restart` | Game & save folders (`GamePaths`): the player's own folders in `settings.json` (`GameDir`, `SaveDir`; blank = automatic), else Steam (registry, `libraryfolders.vdf`, drive roots) and `%APPDATA%`. PUT validates (400 with the reason); a new save folder applies at once, a new game folder after `POST /api/restart` (the app relaunches with `--restart`). `browse` opens the Windows folder picker. All 404/400 in the CLI host (no `Paths`/`Restart`/`PickFolder` in `ToolHostOptions`). When no game folder works, the host starts in **setup mode**: only these routes, `/api/help` and `/api/status` (`state: "setup"`, `message`: why) |
 | `GET /api/help/{lang}` | The user's `help.<lang>.json` override for Help mode (`HelpOverride`: path + entries; 404 when none, 400 with the file's problem when it doesn't parse) from the settings folder or the exe's folder |
+| `POST /api/diagnostics/runs` | Recent calculations for the current character, newest first (`DiagnosticRunList`) |
+| `POST /api/diagnostics/review` | Freeze a report for `{ runId, includeSave }`. Use a null run ID to omit calculation data. Returns `DiagnosticReview`. |
+| `POST /api/diagnostics/export` | Encrypt the selected `{ files }` and ask for a destination. Returns `{ path }` or 204 on cancellation. In a browser the response is the ZIP download. |
 | `GET /icons/*` | Cached game icons (webp, missing-art fallback) |
 
 Bad requests return `{ "error": "..." }`; the client surfaces it as `ApiError.message`.
+
+### Diagnostic reports
+
+Open **Report a bug** in the sidebar or under **Plan options**. The host keeps the last three
+Planner jobs in memory, including previews and cancellations. Each refers to the same save
+read as the calculation. A later autosave cannot replace it. A job that expires before review
+must be reselected. A report without a calculation can include the current save.
+
+The user explicitly selects any save, current draft and named plans. The review shows
+the exact files and lets the user deselect each one. The readable save summary and
+component tree are local inspection aids. Only the original compressed payload goes into
+`save.bin`. It includes character identifiers and may include fields the companion cannot
+decode. Even without a save, calculation inputs and results can reveal progress or inventory.
+**Copy GitHub summary** copies only the displayed `report.md` template. The user controls
+where to post it and whether to attach the archive. No upload is performed.
+
+The loopback endpoints require `X-Companion-Review: 1` and reject foreign browser origins.
+The client sends back only the checked, frozen file contents. All are UTF-8 strings except
+the Base64 representation of `save.bin`. No second lookup of plans or saves occurs at export.
+The total uncompressed attachment limit is 16 MiB. The outer ZIP contains one compact JWE
+named `report.jwe`. Its payload is the inner ZIP encrypted with a fresh AES-256-GCM key,
+wrapped with RSA-OAEP-256. The protected header identifies the format and the SHA-256
+fingerprint of the recipient's public key in DER SubjectPublicKeyInfo format.
+
+The application embeds only `src/Melvor.Host/Defaults/diagnostics.pub.pem`. Keep the separate
+RSA-3072 private PEM outside the repository and maintain an encrypted backup. Keep old
+private keys when rotating the public key if earlier reports still need to be read.
+
+#### Inspecting a report locally
+
+Use the developer CLI on a machine that has the matching private key. The first command
+lists the included files. The second prints one file, and the third reruns the calculation.
+
+```sh
+dotnet run --project src/Melvor.Cli -- diagnose report.zip --key ~/.melvor/diagnostics.pem
+dotnet run --project src/Melvor.Cli -- diagnose report.zip --key ~/.melvor/diagnostics.pem --show performance.json
+dotnet run --project src/Melvor.Cli -- diagnose report.zip --key ~/.melvor/diagnostics.pem --replay cache
+```
+
+Treat reports as untrusted input. Anyone with the public key can create one. Review the
+request before choosing replay and use a resource-limited environment for outside reports.
+The CLI decrypts the allowlisted files in memory. Replay uses `save.bin`, `request.json`
+and an existing game data cache, checking the game version when `environment.json` is present.
+It runs as a preview without polling the local player's save, installing a tracker or writing
+a drift log. For a useful comparison use the reported companion build. Phase durations are
+wall-clock milliseconds between planner progress updates. Memory readings refer to the
+managed heap of the whole app. Timing can vary between machines and runs.
 
 ### One Planner for goals and one-off questions
 
@@ -141,27 +191,61 @@ boundaries. It uses the original ledger for each part, including stock
 returned after a from-scratch goal. The slider never splices a live replay
 into a projection from an older save.
 
-A tab can group several targets. The UI sends all active targets in order
-in a single `sequence` and keeps tab IDs in the client. **Add goal** offers
-the same choices for plans and one-off questions. Sales and combat drops
-can join a sequence. Time windows, Guild tasks, pets and Slayer assignments
+Each tab edits one goal. Older grouped targets become separate goals with
+the same order, colour, completion state and supply overrides.
+Overview offers a combined **All steps** list. The UI sends active goals in order
+in a single `sequence` and keeps tab IDs in the client. **Add goal** offers ordered goals and one-off questions. Sales, combat drops
+and skilling Guild ranks can join a sequence. A `guildrank` entry takes a
+calculator `skill` key and a `rankId` from its Mastery Guild. The calculator
+list exposes the corresponding `guildSkill` entity for active skilling.
+The goal compares estimated hours per point with supplies, using expected
+rates for random events. A stretch can report several `rankCredits` from
+the same actions. Following checks the saved points against the rank
+threshold, regardless of which tasks the player completed.
+Time windows, individual Guild tasks, pets and Slayer assignments
 run as standalone plans. One-off questions use the isolated preview job,
 including Tree edits, and leave the live job and tracker alone.
+Edits stay local until the user chooses **Calculate plan** (the preview
+endpoint) or **Follow this plan** (the live endpoint). New lists use
+`quickPlan: true` to skip optional skilling upgrades. Enabling
+**Compare skilling upgrades** restores the full search. Omitted or false
+keeps the previous API behavior. The option applies to ordered lists.
+Item source comparisons use `sourceKey` to preview a full sequence with
+the source pinned for that goal. Applying the preview retains both the
+goal and plan totals and leaves Following alone. An
+Astrology upgrade can include `effect`. Item detail edges mark a shop
+purchase at its saved buy limit with `purchased`. Unlisted purchases
+continue to carry an `unavailable` reason.
+
 **Follow this plan** recalculates from the latest save with new counters.
-Named plans store an editor snapshot alongside the request and original estimate.
-Opening one restores the editable tabs and plan options and follows the selected plan.
+The plan name opens a switcher for saved plans and unsaved drafts. **New plan**
+starts with empty goals and the current options. The name defaults to the next
+number after existing Plan N names, ignoring case. **Save plan** stores the
+editor and request, plus the estimate when it matches the current settings.
+A saved list without a result can be loaded and calculated later. Comparisons
+only include plans with estimates. The Saved plans table expands to show
+goals, settings and the saved estimate's details.
+Opening an editable list restores its goals and options without starting a tracker.
 The browser keeps displaced unsaved lists and standalone requests in `planner.drafts`. Older plans
 rebuild targets from the request. Standalone plans reopen in their own editor.
 Saving under the same name updates the stored copy.
 
-**Dawnline** renders the active job's fraction while calculating. Following
-uses the active goal's saved fraction and the tracker's remaining stretches.
+Calculations show a compact phase label and cancellation control. **Dawnline** in Following
+uses the entire plan for the light and percentage. Each part spans its
+original share of the planned hours, including shared preparation.
+Saved remaining hours position the marker within the active part.
+Untimed lists count each part equally. The route ahead uses the
+tracker's remaining stretches for the current goal.
 The bright path highlights up to five upcoming steps. Fainter branches show
 available first moves or conditional responses. A dashed marker can move along
 the first timed run when the current save reports the matching activity.
-This estimate never updates a counter. A changed save triggers the ripple,
-and only a completed tracker lights the destination. The canvas uses the
-existing theme and suspends animation offscreen or with reduced motion.
+This estimate never updates a counter. The opening ripple plays once and
+only a completed tracker lights the destination. By default the open
+followed plan shows a still Dawnline behind the topbar cat, updated on saves.
+Planner layout preferences can move the animated scene into the Following
+card or turn it off. Progress expansion is remembered independently.
+The canvas uses the existing theme and suspends animation offscreen or
+with reduced motion.
 
 The browser keeps the existing `planner.plan` goals and tab preferences.
 It stores the world model response separately in `planner.worldResult`
@@ -170,8 +254,7 @@ Farming recipes are resolved against available plots by category and
 compost preference. Older Ranching choices use the saved pastures.
 The Tree inspector exposes those resolved choices. Plan options stores
 one Hunting setup in `planner.hunting`, seeded from the first legacy
-target with a setup. Requests copy it to each eligible goal. Changing a source at
-any depth sends the complete list again. A save update just reads
+target with a setup. Requests copy it to each eligible goal. The next calculation includes source edits at any depth. A save update just reads
 Following, preserving counters for actions, sales, kills and drops.
 
 **Previews and save recaps**
@@ -221,6 +304,13 @@ Following, preserving counters for actions, sales, kills and drops.
   items and currencies. `detourHours` prices a separate detour when known.
   `savesHours` measures the benefit of a selected upgrade. `vsPlanHours`
   compares the whole candidate with the chosen route.
+- On a non-combat level in a sequence, pass the `id` of an available
+  `bestWays` activity without a variant as `openingRow` to use that
+  comparison's first training step. Supplies may come before it. The
+  estimate includes the rest of the goal under the normal training
+  policy. Following adopts the same opening and forecast. Omit
+  `openingRow` to restore automatic selection. The separate `rows`
+  filter restricts training throughout the goal.
 - The result and the installed tracker share a `trackingId` across saves
   and goal changes. Only apply live progress to a matching calculation.
   With `GET /api/world/track?route=true`, `remaining` can include the
@@ -305,6 +395,10 @@ tools, currency, XP and new supplies remain available.
 For repeated gathering or crafting, the selected route can group
 supplies. Optional `batching` on a result or individual list part contains
 `originalSwitches`, `groupedSwitches`, `originalHours` and `groupedHours`.
+If a level goal keeps returning to the same recipe after gathering, the
+planner can also test stocking it through intervening unlocks. The order
+ends at the XP where the selected route changes recipes or finishes.
+Following uses the same orders until a fresh search replaces them.
 Each replay starts with the same inventory and uses the selected luck
 level. A switch is a change of active work in that example. Crossing a
 level while continuing the same activity adds no switch. The grouped

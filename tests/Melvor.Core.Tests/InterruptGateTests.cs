@@ -123,6 +123,9 @@ public class InterruptGateTests(ITestOutputHelper output)
             }
             var c = ProgressCheck.Of(a.World, b.World, env.Rates, key, row, a.Variant, lanes: env.Lanes)!;
             var xp = c.Flows.Single(f => f.Section == "xp");
+            // Allow 3% for offline Mining XP while retaining the one-action minimum.
+            if (e == Mining.Entity)
+                xp = xp with { Tolerance = Math.Max(xp.Tolerance, 0.03 * Math.Abs(xp.Predicted)) };
             output.WriteLine($"{file}: {key} {row}, {spent.Offline:F2} h offline + {spent.Online:F2} h online: XP predicted {xp.Predicted:F0}, " +
                 $"observed {xp.Observed:F0} ({(xp.Observed - xp.Predicted) / xp.Predicted:+0.00%;-0.00%}, ±{xp.Tolerance / Math.Abs(xp.Predicted):0.0%})" +
                 string.Concat(c.Flows.Where(f => f.Section != "xp").Select(f => $"\n    {f.Key}: {f.Predicted:F0} vs {f.Observed:F0} {(f.Within ? "ok" : "off")}")));

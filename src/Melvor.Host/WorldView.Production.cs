@@ -14,10 +14,12 @@ public sealed record WorldPetDto(double Chance, double AdditionalXp, double Scal
 /// <summary>Shown levels for a technique goal. Its production target and progress are absolute technique XP.</summary>
 public sealed record WorldTechniqueDto(string Id, int Level, int TargetLevel, int Cap);
 
+public sealed record WorldRankCreditDto(string TaskId, string Label, int Points);
+
 /// <summary>A named activity, technique or item goal, including progress since its first save.</summary>
 public sealed record WorldProductionDto(string Name, double Target, double Done, bool FromScratch,
     string? TrackingNote = null, bool Uncertain = false, string? Item = null, WorldSkillTaskDto? Guild = null, WorldPetDto? Pet = null,
-    WorldPassiveXpDto? PassiveXp = null, WorldTechniqueDto? Technique = null, WorldSaleDto? Sale = null);
+    WorldPassiveXpDto? PassiveXp = null, WorldTechniqueDto? Technique = null, WorldSaleDto? Sale = null, string? RankId = null);
 
 public sealed record WorldHuntStepDto(double FromXp, double ToXp, int FromLevel, int ToLevel, int Tracks, int Attempts,
     ObjectRefDto? Trap, long RequiredTraps, ObjectRefDto? Found, bool Training);
@@ -154,6 +156,16 @@ internal sealed partial class WorldView
         return needed;
     }
 
+    private WorldProductionDto RankInfo(WorldSnapshot world, WorldPlanRequestDto req)
+    {
+        string entity = EntityOf(req.Skill!)!;
+        var rank = MasteryGuild.OrderedRanks(lk.Data, entity).FirstOrDefault(r => r.Id == req.RankId);
+        if (rank is null || !world.Guild.TryGetValue(entity, out var standing))
+            throw new InvalidOperationException("Choose a Mastery Guild rank for the selected skill.");
+        return new(rank.DisplayName ?? rank.Id, MasteryGuild.PointsForRank(lk.Data, rank.Id, standing.TotalPoints),
+            standing.Points.Min, false, RankId: rank.Id);
+    }
+
     private PlannedGoal Production(SaveFile save, WorldSnapshot world, WorldPlanRates rates, IUpgradeSource shop,
         WorldPlanRequestDto req, bool item, Action<JobStatusDto<WorldPlanResultDto>> report, CancellationToken cancel, SkillTask? task = null,
         IReadOnlyDictionary<string, Flow>? heldStock = null, IEnumerable<WorldSequenceGoalDto>? following = null)
@@ -163,7 +175,14 @@ internal sealed partial class WorldView
         var sources = new List<Source>();
         var ways = new List<WorldAltDto>();
         WorldProductionDto info;
-        if (task is not null && !item)
+        if (req.Mode == "guildrank")
+        {
+            string keyId = req.Skill!;
+            info = RankInfo(world, req);
+            var rank = new GuildRankGoal(EntityOf(keyId)!, info.RankId!, (int)info.Target);
+            sources.Add(new Source(keyId, rank, rank.Rows(rates, world, keyId)));
+        }
+        else if (task is not null && !item)
         {
             info = TaskInfo(task);
             var objective = task.Goal(world);
@@ -293,9 +312,18 @@ internal sealed partial class WorldView
         bool reached = double.IsFinite(best);
         foreach (var route in routes)
         {
-            if (item) ways.Add(SourceTime(route, best));
+            WorldAltDto WithSource(WorldAltDto option)
+            {
+                if (option.Hours is null || route.Source.Goal is not ProductGoal product) return option;
+                var row = route.Source.Rows.FirstOrDefault(r => r.RowId == option.Id);
+                string? source = row?.EnemyId is { } enemy ? WorldSources.Enemy(enemy)
+                    : row is not null ? WorldSources.Row(route.Source.Key, row.RowId)
+                    : product.Recipe == ProductGoal.CombinedRecipes ? null : product.Recipe;
+                return option with { SourceKey = source };
+            }
+            if (item) ways.Add(WithSource(SourceTime(route, best)));
             foreach (var alt in Alts(route.Alternatives, best, "row"))
-                ways.Add(item ? alt with { Name = SourceLabel(route.Source.Key, alt.Name) } : alt);
+                ways.Add(item ? WithSource(alt with { Name = SourceLabel(route.Source.Key, alt.Name) }) : alt);
         }
         ways = [.. ways.OrderBy(a => a.Hours ?? double.MaxValue).DistinctBy(a => (a.Id, a.Name))];
         var timeline = s.Timeline;
@@ -308,7 +336,7 @@ internal sealed partial class WorldView
         var steps = incomplete ? [] : Stretches(timeline, key, production: goal);
         if (reached && task?.Equipment is { Target: var target })
             steps.Add(EquipmentStep(target, timeline.End, timeline.Hours));
-        string mode = task is not null ? "skilltask" : item ? "item" : info.Technique is not null ? "technique" : "actions";
+        string mode = goal is GuildRankGoal ? "guildrank" : task is not null ? "skilltask" : item ? "item" : info.Technique is not null ? "technique" : "actions";
         var result = new WorldPlanResultDto(mode, key, name?.Name ?? Skills.Name(EntityOf(key)!),
             item ? name!.Icon : Skills.Icon(EntityOf(key)!), null, null, null, double.IsFinite(baseline) ? baseline : null,
             reached ? best : null, reached && double.IsFinite(baseline) ? Math.Max(0, baseline - best) : 0, reached,
@@ -426,13 +454,21 @@ internal sealed partial class WorldView
             opts = opts with { Odds = new SimOdds(lk.Data) };
         bool compareGear = rates.SearchLoot && WorldCombat.DropOf(key) is not null;
         if (compareGear) opts = opts with { TopRows = Math.Max(opts.TopRows, rows.Count) };
-        var policy = new ProductionPolicy(opts.Loop.IsFree, goal as ProductGoal, goal.Work, goal as WorldGoal.Technique);
+        // Rank choices depend on every remaining task. Re-evaluate the
+        // marginal cost per point instead of forcing an opening activity.
+        // Sampling supply drops alone cannot give a finish probability
+        // for the rank. Use expected rates throughout this goal.
+        if (goal is GuildRankGoal) opts = opts with { MaxDepth = 0, Odds = null };
+        var policy = new ProductionPolicy(opts.Loop.IsFree, goal as ProductGoal, goal.Work, goal as WorldGoal.Technique,
+            goal as GuildRankGoal, opts.Loop.GuildProgress);
         var s = HorizonSearch.Solve(w, rates, shop, key, goal, policy, opts);
         cancel.ThrowIfCancellationRequested();
-        var alts = inventory ? [] : HorizonSearch.Alternatives(w, rates, shop, key, goal, policy, opts, compareGear ? rows.Count : 12);
+        var alts = inventory || goal is GuildRankGoal ? [] : HorizonSearch.Alternatives(w, rates, shop, key, goal, policy, opts, compareGear ? rows.Count : 12);
         (s, alts) = HorizonSearch.CompareLoot(s, alts, w, rates, shop, key, goal, policy, opts);
         if (compareGear) alts = WithGear(alts, rows);
-        string? blocked = double.IsFinite(s.BestScore) ? null : s.Tree is { LootIncomplete: true } ? LootLimit
+        string? blocked = double.IsFinite(s.BestScore) ? null
+            : goal is GuildRankGoal rank ? $"Projected {rank.Points(s.Timeline.End)}/{rank.Target} Guild points. No further supported tasks can be planned with this setup. Check supplies, unlocks and remaining tasks in the Guild."
+            : s.Tree is { LootIncomplete: true } ? LootLimit
             : s.Tree is { ReachedChance: > 0 } partial ? $"Only {partial.ReachedChance:P1} of routes finish with these supplies."
             : saved ? opts.Loop.Passive!.Shortfall(((ProductGoal)goal).Item, s.Best.End)
             : recipe is not null ? MissingRecipe(recipe, s.Best.End, rates, opts.Loop.IsFree)
@@ -636,6 +672,7 @@ internal sealed partial class WorldView
     }
 
     private static WorldProductionDto? Progress(Tracked t, WorldSnapshot w) => t.Production is not { } p ? null
+        : p.RankId is not null ? p with { Done = w.Guild[EntityOf(t.Skill)!].Points.Min }
         : p.Technique is not null ? TechniqueProgress(p, w)
         : p.Guild is { } task && t.Tracker.GuildDone is { } done ? p with
         {
@@ -653,7 +690,8 @@ internal sealed partial class WorldView
     }
 
     private WorldProductionStepDto ProductionStep(WorldStretch s, string key, WorldGoal goal) =>
-        new(s.Actions, goal.Work is not null ? goal is NodeGoal || s.ObservationChance > 0 || s.TaskProgress > 0 || s.Skill == key && goal is ProductGoal g && s.RolledItem == g.Item
+        new(s.Actions, goal is GuildRankGoal ? s.Skill == key
+            : goal.Work is not null ? goal is NodeGoal || s.ObservationChance > 0 || s.TaskProgress > 0 || s.Skill == key && goal is ProductGoal g && s.RolledItem == g.Item
             : goal is ProductGoal p ? s.RolledItem == p.Item || s.Gives.GetValueOrDefault(p.Item) > 0
             : goal is WorldGoal.Technique t ? s.TechniqueCredit?.GetValueOrDefault(t.Id) > 0
             : goal is WorldGoal.Xp xp ? s.Skill == key && s.ForUpgrade is null && s.SupplyItem is null &&

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import { DiagnosticButton } from "./Diagnostics";
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { UpdateInfo, UpdateProgress } from "../api/types";
@@ -189,6 +190,7 @@ export function UpdateSettings({
   const dev = !version || version.endsWith("-dev") || version.startsWith("0.0.0");
   return (
     <div className="update-settings">
+      <DiagnosticButton />
       <div className="update-settings-version">{version ? `Version ${dev ? "dev build" : version}` : null}</div>
       {dev ? null : (
         <label className="update-settings-check" title="Ask GitHub once in a while whether a newer release exists">

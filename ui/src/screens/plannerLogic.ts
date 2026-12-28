@@ -35,6 +35,8 @@ export function goalTitle(g: PlanGoal, skills: CalcSkill[], lookup: Lookup): str
   if (g.label && g.kind !== "note") return g.label;
   const skill = () => skills.find((s) => s.key === g.skill)?.name ?? g.skill ?? "Skill";
   switch (g.kind) {
+    case "guildrank":
+      return g.rankName ?? (g.rankId ? idName(g.rankId).replace(/([a-z])([A-Z])/g, "$1 $2") : "Mastery Guild rank");
     case "level":
       return `${skill()} ${g.target ? formatLevel(g.target) : ""}`.trim();
     case "action":
@@ -57,9 +59,9 @@ export function goalTitle(g: PlanGoal, skills: CalcSkill[], lookup: Lookup): str
   }
 }
 
-/** A tab's name: its own, else the Mastery task's, else its first goal's. */
+/** A tab's name: its own, else the goal description. */
 export function tabName(t: PlanTab, skills: CalcSkill[], lookup: Lookup): string {
-  return t.meta.name?.trim() || t.goals[0].groupLabel || goalTitle(t.goals[0], skills, lookup);
+  return t.meta.name?.trim() || goalTitle(t.goal, skills, lookup);
 }
 
 export interface TabStats {
@@ -75,6 +77,7 @@ export interface TabStats {
 
 export const GOAL_KINDS: [PlanGoal["kind"], string][] = [
   ["level", "Reach a skill level"],
+  ["guildrank", "Reach a Guild rank"],
   ["action", "Do an action N times"],
   ["item", "Get an item"],
   ["combat", "Train combat skills"],
@@ -91,6 +94,8 @@ export function newGoal(kind: PlanGoal["kind"], skills: CalcSkill[]): PlanGoal {
   switch (kind) {
     case "level":
       return { id: newGoalId(), kind, skill: first?.key, target: Math.min(VIRTUAL_CAP, (first?.virtualLevel ?? first?.level ?? 1) + 1), method: "selfsufficient" };
+    case "guildrank":
+      return { id: newGoalId(), kind, skill: skills.find(s => s.guildSkill)?.key };
     case "action":
       return { id: newGoalId(), kind, skill: first?.key, count: 100 };
     case "sell":
@@ -135,9 +140,9 @@ export function units(step: WorldStretch) {
     : step.kind === "get" ? " uses" : actions === 1 ? " action" : " actions");
 }
 
-export function openTargetEditor(id: string) {
+export function openGoalEditor(id: string) {
   requestAnimationFrame(() => {
-    const button = document.getElementById("planner-target-" + id);
+    const button = document.getElementById("planner-goal-" + id);
     if (!button) return;
     button.scrollIntoView({ block: "nearest", inline: "nearest" });
     if (button.getAttribute("aria-expanded") !== "true") button.click();

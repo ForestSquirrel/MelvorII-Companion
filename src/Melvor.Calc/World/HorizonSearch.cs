@@ -460,12 +460,13 @@ public static class HorizonSearch
     /// </summary>
     public static (SearchResult Search, IReadOnlyList<Alternative> Alternatives) CompareLoot(SearchResult search,
         IReadOnlyList<Alternative> alternatives, WorldSnapshot start, IWorldRates rates, IUpgradeSource upgrades,
-        string key, WorldGoal goal, IActivityPolicy policy, SearchOptions options)
+        string key, WorldGoal goal, IActivityPolicy policy, SearchOptions options, string? openingRow = null)
     {
-        if (options.Odds is null) return (IncludeAlternatives(search, alternatives), alternatives);
+        if (options.Odds is null && openingRow is null) return (IncludeAlternatives(search, alternatives), alternatives);
         var entity = rates.SkillEntity(key)!;
+        bool selected = false;
         var compared = new List<Alternative>(alternatives.Count);
-        bool itemRolls = goal is ProductGoal p && options.Odds.StacksFor(key, p.Item) is not null;
+        bool itemRolls = goal is ProductGoal p && options.Odds?.StacksFor(key, p.Item) is not null;
         foreach (var alt in alternatives)
         {
             options.Fork.Cancellation.ThrowIfCancellationRequested();
@@ -475,7 +476,7 @@ public static class HorizonSearch
             bool roll = itemRolls || options.Fork.Watch.Count > 0 || run.Stretches.Any(s => WorldCombat.DropOf(s.Skill) is not null
                 || s.Skill == WorldSims.Thieving && s.StockTarget.HasValue);
             // A plain skilling alternative without a watch already has its exact time.
-            var tree = roll ? ForkLoop.Run(start, rates, options.Odds, key, goal,
+            var tree = roll && options.Odds is not null ? ForkLoop.Run(start, rates, options.Odds, key, goal,
                 Follow([alt.Step], policy.Branch(), upgrades, entity), options.Loop, options.Fork) : null;
             double hours = tree?.HoursAt(options.Luck) ?? (run.Reached ? run.Hours : double.PositiveInfinity);
             bool reached = double.IsFinite(hours);
@@ -490,14 +491,21 @@ public static class HorizonSearch
                     : Math.Clamp(tree.Leaves.Where(l => Equipped(l.Run)).Sum(l => l.Probability), 0, 1);
             }
             compared.Add(alt with { Hours = hours, Reached = reached, Reason = why, EquipChance = chance });
-            if (!reached || hours >= search.BestScore - 1e-9) continue;
-            double saved = search.BaselineScore - hours;
+            // Keep the exact rollout and forecast shown in the comparison. The script ends
+            // at the next decision, so later choices still use the goal's normal policy.
+            if (!reached) continue;
+            if (openingRow is null ? hours >= search.BestScore - 1e-9
+                : alt.Step is not SearchStep.Run { Variant: null } row || row.RowId != openingRow) continue;
+            selected = true;
+            double saved = Math.Max(0, search.BaselineScore - hours);
             search = search with
             {
                 Best = run, BestScore = hours, Tree = tree, Steps = [alt.Step],
                 Choices = [new PlannedChoice(0, alt.Step, Describe(alt.Step), saved)],
             };
         }
+        if (openingRow is not null && !selected)
+            throw new InvalidOperationException("The selected starting activity is unavailable. Clear it in Goal settings and calculate again.");
         return (search, compared);
     }
 
@@ -589,7 +597,7 @@ public static class HorizonSearch
     /// upgrades with no price for what they lack come with the reason and no time.
     /// </summary>
     public static IReadOnlyList<Alternative> Alternatives(WorldSnapshot start, IWorldRates rates, IUpgradeSource upgrades, string skillKey,
-        WorldGoal goal, IActivityPolicy policy, SearchOptions? options = null, int topRows = 12)
+        WorldGoal goal, IActivityPolicy policy, SearchOptions? options = null, int topRows = 12, string? openingRow = null)
     {
         var o = options ?? new SearchOptions();
         string entity = rates.SkillEntity(skillKey) ?? throw new ArgumentException($"unknown skill {skillKey}", nameof(skillKey));
@@ -603,7 +611,9 @@ public static class HorizonSearch
         }
         var rows = goal.Choices(goal.Rows(rates, start, skillKey));
         double Rate(PlanRow r) => GoalRate(goal, r, entity, o.Loop.IsFree);
-        foreach (var r in rows.Where(r => r.Unlocked && Rate(r) > 0).OrderByDescending(Rate).Take(topRows))
+        // A saved choice can fall below the shortlist when new activities unlock.
+        foreach (var r in rows.Where(r => r.Unlocked && Rate(r) > 0).OrderByDescending(Rate)
+            .Where((r, index) => index < topRows || r.RowId == openingRow))
             // With suppliers a row short of an input is tried too: its run gathers the input first.
             list.Add(RunnablePolicy.CanRun(r, start, o.Loop.IsFree, o.Loop.WholeActions) || o.Loop.HasSuppliers
                 ? Play(new SearchStep.Run(r.RowId, r.Variant, r.Name), r.Name)
@@ -621,7 +631,7 @@ public static class HorizonSearch
             else
                 list.Add(new Alternative(new SearchStep.Buy(u, double.NaN), u.Name, double.NaN, false,
                     o.StockedUpgradesOnly && !u.HasItems(start)
-                        ? "requires items outside the available stock" : "no known way to get what it costs"));
+                        ? "needs more items than the plan has on hand" : "no known way to get what it costs"));
         }
         return list;
     }

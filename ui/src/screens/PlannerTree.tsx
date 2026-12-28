@@ -2,6 +2,8 @@
 import { useMemo, useState } from "react";
 import type { ObjectRef } from "../api/types";
 import { ObjectRefChip } from "../components/ObjectRefChip";
+import { plannerLayout, setPlannerLayout } from "../data/plannerLayout";
+import { PlannerSidebar } from "./PlannerSidebar";
 import { GoalLinks, type RouteTools } from "./PlannerMaterials";
 import { materialCount as count, planHours as duration } from "./plannerLogic";
 import { ItemSource, PlannerSprite, WorkDetails } from "./PlannerWork";
@@ -69,8 +71,8 @@ export function GoalTree({ route, part, onOpenCalc, openPart, saveReadAt }: Rout
     item && p.ledger?.materials.some(x => x.item.id === item.id && x.change > 0));
   const select = (b: Branch) => {
     setPicked(b.id);
-    if (window.matchMedia("(max-width: 1100px)").matches)
-      document.getElementById("wm-inspect-" + part.index)?.scrollIntoView({ block: "nearest" });
+    if (!plannerLayout().side) setPlannerLayout({ side: true });
+    requestAnimationFrame(() => document.getElementById("wm-inspect-" + part.index)?.scrollIntoView({ block: "nearest" }));
   };
   function node(b: Branch) {
     const open = !folded.has(b.id);
@@ -105,24 +107,26 @@ export function GoalTree({ route, part, onOpenCalc, openPart, saveReadAt }: Rout
       </div>
       <ul className="planner-tree">{node(root)}</ul>
     </div>
-    <aside className="planner-tree-detail planner-card wm-stack" id={"wm-inspect-" + part.index}>
-      <h3 className="planner-detail-title">{selected.title}</h3>
-      {item && <ObjectRefChip objectRef={item} />}
-      <div className="planner-hint">{selected.sub}</div>
-      {item?.type === "Item" && <ItemSource key={JSON.stringify([route.result.trackingId ?? route.result.snapshotTime, item.id])}
-        part={part} route={route} item={item.id} saveReadAt={saveReadAt} />}
-      {m && <div className="wm-breakdown">
-        <span>Starting stock <b>{count(m.start)}</b></span><span>Made / found <b>{count(m.made)}</b></span>
-        <span>Shopping <b>{count(m.outside)}</b></span><span>Have ready <b>{count(selected.bill?.quantity ?? m.ready)}</b></span>
-        <span>End <b>{count(Math.max(0, m.start + m.change))}</b></span>
-      </div>}
-      {shared.map(p => <button key={p.index} className="planner-link" type="button" data-help="planner.link" onClick={() => openPart(p)}>
-        Includes shared preparation · {p.title}
-      </button>)}
-      {row && <WorkDetails step={row} part={part} onOpenCalc={onOpenCalc} />}
-      {part.quote.sharedFor && <GoalLinks route={route} numbers={part.quote.sharedFor} openPart={openPart} />}
-      {selected.bill?.lots.some(l => all.get("s" + l.row)!.children.length) &&
-        <span className="planner-hint">Identical stock is assigned oldest first. Repeated step numbers refer to the same batch.</span>}
-    </aside>
+    <PlannerSidebar label="Details">
+      <div className="planner-tree-detail planner-card wm-stack" id={"wm-inspect-" + part.index}>
+        <h3 className="planner-detail-title">{selected.title}</h3>
+        {item && <ObjectRefChip objectRef={item} />}
+        <div className="planner-hint">{selected.sub}</div>
+        {item?.type === "Item" && <ItemSource key={JSON.stringify([route.result.trackingId ?? route.result.snapshotTime, item.id])}
+          part={part} route={route} item={item.id} saveReadAt={saveReadAt} />}
+        {m && <div className="wm-breakdown">
+          <span>Starting stock <b>{count(m.start)}</b></span><span>Made / found <b>{count(m.made)}</b></span>
+          <span>Shopping <b>{count(m.outside)}</b></span><span>Have ready <b>{count(selected.bill?.quantity ?? m.ready)}</b></span>
+          <span>End <b>{count(Math.max(0, m.start + m.change))}</b></span>
+        </div>}
+        {shared.map(p => <button key={p.index} className="planner-link" type="button" data-help="planner.link" onClick={() => openPart(p)}>
+          Includes shared preparation · {p.title}
+        </button>)}
+        {row && <WorkDetails step={row} part={part} onOpenCalc={onOpenCalc} />}
+        {part.quote.sharedFor && <GoalLinks route={route} numbers={part.quote.sharedFor} openPart={openPart} />}
+        {selected.bill?.lots.some(l => all.get("s" + l.row)!.children.length) &&
+          <span className="planner-hint">Identical stock is assigned oldest first. Repeated step numbers refer to the same batch.</span>}
+      </div>
+    </PlannerSidebar>
   </div>;
 }

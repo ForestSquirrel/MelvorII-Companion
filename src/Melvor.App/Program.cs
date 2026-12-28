@@ -284,7 +284,7 @@ internal static class Program
         {
             using var dlg = new FolderBrowserDialog
             {
-                Description = kind == "game"
+                Description = kind == "diagnostics" ? "Choose where to save the encrypted diagnostic ZIP" : kind == "game"
                     ? $"Select the Melvor Idle 2 install folder (the one containing {GameExtractor.ExeName})"
                     : "Select the Melvor Idle 2 save folder",
                 UseDescriptionForTitle = true,

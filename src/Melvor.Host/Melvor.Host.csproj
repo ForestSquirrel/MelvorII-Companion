@@ -7,6 +7,7 @@
 
   <ItemGroup>
     <!-- Default Food sources (Food → Sources): the player's list is seeded from it and reset to it. -->
+    <EmbeddedResource Include="Defaults\diagnostics.pub.pem" LogicalName="Melvor.Host.diagnostics.pub.pem" />
     <EmbeddedResource Include="Defaults\food-sources.json" LogicalName="Melvor.Host.food-sources.json" />
   </ItemGroup>
 

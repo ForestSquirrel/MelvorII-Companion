@@ -4,6 +4,7 @@ import { api } from "../api/client";
 import type { CombatChoice, EnemySummary, ObjectRef, WorldGoalSkill, WorldSequenceGoal } from "../api/types";
 import { useFetch } from "../data/useFetch";
 import { newGoalId } from "../data/planStore";
+import { SkillPicker } from "./PlannerPickers";
 import { Select } from "../components/Select";
 import type { TrainingLink } from "../data/Navigation";
 import { useGameData } from "../data/GameDataContext";
@@ -79,6 +80,7 @@ export function SequenceEditor({ goals, onChange, skills, enemies, drops, initia
   const skillName = (key: string) => skills.find((s) => s.key === key)?.name ?? key;
   const describe = ({ step, names }: QueuedGoal) => {
     switch (step.mode) {
+      case "guildrank": return skillName(step.skill) + " · " + (names[0] ?? step.rankId);
       case "note": return "Checklist · " + step.text;
       case "sell": return "Sell " + formatNumber(step.quantity) + " × " + (lookup(step.item, "Item")?.name ?? step.item);
       case "kills": return combatTitle({ skillName: names.join(" or "), combat: { ...step, enemies: undefined, style: step.style?.split(":").pop(),
@@ -107,7 +109,7 @@ export function SequenceEditor({ goals, onChange, skills, enemies, drops, initia
         return { mode: kind, item: product.item, quantity: product.quantity, fromScratch: scratch };
     } else if (kind === "technique") {
       return techniqueGoal(technique, scratch && !free);
-    } else if (activity.rows.length && activity.count && validCount(activity.count)) {
+    } else if (kind === "actions" && activity.rows.length && activity.count && validCount(activity.count)) {
       return { mode: kind, ...activity, count: activity.count, fromScratch: scratch && !free };
     }
   };
@@ -156,9 +158,10 @@ export function SequenceEditor({ goals, onChange, skills, enemies, drops, initia
           <option value="note">Checklist line</option>
         </Select>
         {kind === "note" ? <ChecklistInput text={note} onChange={setNote} next /> : kind === "goal" ? <>
-          <Select value={skill} onChange={(v) => { setSkill(String(v)); setLevel(undefined); setTraining({}); }} aria-label="Next goal skill" data-help="next.skill">
-            {skills.map((s) => <option key={s.key} value={s.key}>{s.name} ({formatLevel(s.level)})</option>)}
-          </Select>
+          <span data-help="next.skill">
+            <SkillPicker skills={skills} value={skill} label="Next goal skill"
+              onChange={key => { setSkill(key); setLevel(undefined); setTraining({}); }} />
+          </span>
           <input className="input next-num" type="number" aria-label="Next target level" data-help="next.target"
             min={Math.min(VIRTUAL_CAP, current + 1)} max={VIRTUAL_CAP} value={target}
             onChange={(e) => setLevel(e.target.value === "" ? "" : Number(e.target.value))} />

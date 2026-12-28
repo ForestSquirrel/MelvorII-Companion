@@ -2,7 +2,6 @@
 import { useMemo, useState } from "react";
 import type { WorldSkillTask } from "../api/types";
 import { IconPicker } from "../components/IconPicker";
-import { Select } from "../components/Select";
 import { taskProgress, taskUnit } from "../data/worldPlans";
 import { formatNumber } from "../lib/format";
 
@@ -12,10 +11,10 @@ export function SkillTaskPicker({ tasks, value, loading, onChange, group }: {
   group: "levels" | "skilltask" | "equipment" | "pets"; tasks?: WorldSkillTask[]; value?: string; loading: boolean; onChange: (id?: string) => void;
 }) {
   const [filter, setFilter] = useState<string>();
-  const guilds = useMemo(() => [...new Map(tasks?.map((t) => [t.key, t.skill.name]))]
-    .sort((a, b) => a[1].localeCompare(b[1])), [tasks]);
+  const guilds = useMemo(() => [...new Map(tasks?.map(t => [t.key, { id: t.key, name: t.skill.name, icon: t.skill.icon }])).values()]
+    .sort((a, b) => a.name.localeCompare(b.name)), [tasks]);
   const picked = tasks?.find((t) => t.id === value);
-  const key = picked?.key ?? (guilds.some(([k]) => k === filter) ? filter : "");
+  const key = picked?.key ?? (guilds.some(g => g.id === filter) ? filter : "");
   const options = useMemo(() => (tasks ?? [])
     .filter((t) => !key || t.key === key)
     .sort((a, b) => rank(a) - rank(b) || a.skill.name.localeCompare(b.skill.name)
@@ -28,14 +27,12 @@ export function SkillTaskPicker({ tasks, value, loading, onChange, group }: {
     })), [tasks, key]);
   return (
     <div className="next-guild">
-      <label className="field field--inline" data-help="next.skillGuild">
+      <div className="field field--inline" data-help="next.skillGuild">
         <span className="field-label">Guild</span>
-        <Select aria-label={group === "pets" ? "Pet Guild" : group === "equipment" ? "Equipment Guild" : group === "levels" ? "Combat Guild" : "Skilling Guild"}
-          value={key} onChange={(v) => { setFilter(String(v)); onChange(undefined); }}>
-          <option value="">All skills</option>
-          {guilds.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
-        </Select>
-      </label>
+        <IconPicker portal searchable options={guilds} value={key} noneLabel="All skills"
+          label={group === "pets" ? "Pet Guild" : group === "equipment" ? "Equipment Guild" : group === "levels" ? "Combat Guild" : "Skilling Guild"}
+          onChange={id => { if ((id ?? "") !== key) { setFilter(id); onChange(undefined); } }} />
+      </div>
       <div className="field field--inline next-guild-task" data-help="next.skillTask">
         <span className="field-label">Task</span>
         <IconPicker value={value} options={options} onChange={onChange} disabled={!options.length}

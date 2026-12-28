@@ -2,6 +2,8 @@
 import { useState } from "react";
 import { api } from "../api/client";
 import type { EnemySummary, PlanShopping, WorldFarmChoice, WorldFarmMenu, WorldGold, WorldPart, WorldPassive, WorldPlanResult } from "../api/types";
+import { ExploreRow, ExploreTable } from "./ExploreTable";
+import { ItemIcon } from "../components/ItemIcon";
 import { IconPicker } from "../components/IconPicker";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { Select } from "../components/Select";
@@ -281,25 +283,32 @@ export function ShoppingList({ lines, parts, following, duration }: {
         Get these items separately. Plan times exclude the time to get them.
         {!following && " Quantities follow the example shown."}
       </p>
-      <table className="planner-table" aria-label={following ? "Remaining shopping" : "Shopping list"}>
+      <ExploreTable label={following ? "Remaining shopping" : "Shopping list"}>
         <thead><tr>
           <th>Item</th>
-          {parts && <th>Needed by</th>}
+          <th className="num">Quantity</th>
           <th className="num">From scratch</th>
         </tr></thead>
         <tbody>
-          {lines.map(({ item, quantity, hours }) => (
-            <tr key={item.id}>
-              <td><ObjectRefChip objectRef={item} quantity={quantity} /></td>
-              {parts && <td>{parts.flatMap((part, i) => {
-                const line = part.shopping?.find(p => p.item.id === item.id);
-                return line ? [`${orderLabel(i + 1, shared)} ×${formatNumber(line.quantity)}`] : [];
-              }).join(", ")}</td>}
+          {lines.map(({ item, quantity, hours, unitHours }) => (
+            <ExploreRow key={item.id} label={item.name} columns={3}
+              name={<><ItemIcon icon={item.icon} name={item.name} size={22} />{item.name}</>}
+              details={<>
+                <div className="wm-tools">
+                  <ObjectRefChip objectRef={item} quantity={quantity} />
+                  {unitHours != null && <span>{duration(unitHours)} each</span>}
+                </div>
+                {parts?.map((part, i) => {
+                  const line = part.shopping?.find(p => p.item.id === item.id);
+                  return line && <div key={i}>{orderLabel(i + 1, shared)} · Needs {formatNumber(line.quantity)}</div>;
+                })}
+              </>}>
+              <td className="num">{formatNumber(quantity)}</td>
               <td className="num">{hours == null ? "Unknown" : `≈ ${duration(hours)}`}</td>
-            </tr>
+            </ExploreRow>
           ))}
         </tbody>
-      </table>
+      </ExploreTable>
     </div>
   );
 }
