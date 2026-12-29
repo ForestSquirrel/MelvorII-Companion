@@ -12,6 +12,9 @@ import { ObjectRefChip } from "../components/ObjectRefChip";
 import { JobProgress } from "../components/combat/JobProgress";
 import { useGameData } from "../data/GameDataContext";
 import { useNavigation } from "../data/Navigation";
+import { openPlan, usePlan as useBetaPlan } from "../data/planStore";
+import { useLuck, useNamedPlans } from "../data/worldPlans";
+import { exportGoal } from "./exportGoal";
 import { useFetch } from "../data/useFetch";
 import {
   activeGoals,
@@ -319,6 +322,18 @@ function GoalTabView({
   const layout = usePlannerLayout();
   const [renaming, setRenaming] = useState(false);
   const name = tabName(tab, skills, lookup);
+  const stable = usePlan();
+  const beta = useBetaPlan();
+  const [luck, setLuck] = useLuck();
+  const named = useNamedPlans();
+  const nav = useNavigation();
+  const [copy, setCopy] = useState<ReturnType<typeof exportGoal>>();
+  const busy = beta.preview || (beta.status && !beta.status.finished);
+  const openCopy = () => {
+    if (!copy?.saved || busy) return;
+    openPlan(copy.saved, luck, setLuck, named);
+    nav.openPlanner("planner");
+  };
   const done = !!tab.meta.done;
   const active = tabs.filter((t) => !t.meta.done);
   const index = active.indexOf(tab);
@@ -389,6 +404,10 @@ function GoalTabView({
                 <button type="button" className="planner-pop-item" onClick={() => (close(), duplicateTab(tab.id))}>
                   Duplicate
                 </button>
+                <button type="button" className="planner-pop-item" data-help="classic.exportBeta"
+                  onClick={() => { close(); setCopy(exportGoal(tab, name, stable, luck, beta)); }}>
+                  Copy to Planner v2 (Beta)
+                </button>
                 <button type="button" className="planner-pop-item" onClick={() => (close(), setGoalMeta(tab.id, { done: !done }))}>
                   {done ? "Back into the plan" : "Mark done"}
                 </button>
@@ -408,6 +427,15 @@ function GoalTabView({
         </div>
       </div>
 
+      {copy && <div className="classic-export" role="status">
+        {copy.saved ? <>
+          <span>Saved <strong>{copy.saved.name}</strong> in Beta · {copy.saved.editor.goals.length} {copy.saved.editor.goals.length === 1 ? "goal" : "goals"}</span>
+          {busy ? <span className="planner-hint">Open it from Saved plans when you’re ready.</span> :
+            <button type="button" className="btn btn--small" data-help="classic.openBeta" onClick={openCopy}>Open in Beta</button>}
+        </> : <span className="planner-error">{copy.error}</span>}
+        <button type="button" className="btn btn--ghost btn--small" data-help="classic.dismissExport"
+          aria-label="Dismiss" onClick={() => setCopy(undefined)}>×</button>
+      </div>}
       <TargetStrip tab={tab} steps={steps} skills={skills} live={live} done={done} />
       {done ? null : <GoalSettings tab={tab} />}
 

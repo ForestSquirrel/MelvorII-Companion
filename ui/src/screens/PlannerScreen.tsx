@@ -17,7 +17,7 @@ import type { GuildLink, TrainingLink } from "../data/Navigation";
 import { useFetch } from "../data/useFetch";
 import {
   activeGoals, addGoalTab, cancelPlan, computePlan, duplicateTab, moveTab, planKey, planTabs, removeGoal, selectTab,
-  setGoalMeta, setPlanName, updateGoal, usePlan, setAlwaysBestLoadout, setFarming, setHunting, ensureLists, resetLists, setLists, setRules,
+  setGoalMeta, updateGoal, usePlan, setAlwaysBestLoadout, setFarming, setHunting, ensureLists, resetLists, setLists, setRules,
   GOAL_COLORS, type PlanTab, tabId, discardStopped, followedPlan, openGoalList, runQuestion, openPlan, forgetDraft, previewQuestion, closePreview,
 } from "../data/planStore";
 import { capturePlan, planSignature } from "../data/planDocument";
@@ -226,7 +226,6 @@ export function PlannerScreen({ hostConnected, onOpenCalc, saveReadAt, initialTa
     setQuestion(undefined);
     setSection(0);
     setOriginal(false);
-    if (plan.special ? !plan.standaloneName : !plan.listName && plan.goals.length) setPlanName(planName);
     setAllSteps(false);
     openPlan(entry, luck, setLuck, named, track?.tracking ? track.trackingId : undefined, saveId);
     toTop();

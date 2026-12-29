@@ -41,6 +41,9 @@ on first run. The downloads contain neither. Games By Malcs does not endorse or 
 - **Planner v2 (Beta)** compares routes and upgrades, follows a plan across saves and
   projects your future bank. Use **+ v2** to add a goal. Each planner keeps its own
   goals and settings. Existing v2 plans stay in v2.
+- To compare a Stable goal, open its **⋯** menu and choose **Copy to Planner v2 (Beta)**.
+  Each target becomes a separate goal in the new **[StableExport]** plan. Select **Open in Beta**
+  and **Calculate plan** to estimate it from your current save. The copy stays independent.
 - Themes, including two light ones.
 
 | | |

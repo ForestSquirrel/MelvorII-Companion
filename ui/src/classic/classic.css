@@ -4,6 +4,21 @@
   max-width: 520px;
 }
 
+.classic-export {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--warn);
+  border-radius: var(--radius);
+  background: var(--bg-panel);
+}
+
+.classic-export > span:first-child { flex: 1; overflow-wrap: anywhere; }
+.classic-export strong { color: var(--warn); }
+
 .planner-add-target {
   border: 1px dashed var(--border-strong);
   color: var(--accent);
