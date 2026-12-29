@@ -9263,7 +9263,6 @@ button.sync-badge:focus-visible,
 .next-int--deviation strong { color: var(--warning, #e0a030); }
 .next-int--drift strong { color: var(--danger, #d9534f); }
 .next-int--milestone strong, .next-int--resolution strong { color: var(--success, #4caf50); }
-.next-compare { margin-top: 0.8rem; display: grid; gap: 0.6rem; }
 
 /* Planner v2. Keep its header and goal tabs visible when reading a long route. */
 .planner-screen { container: planner / inline-size; }
