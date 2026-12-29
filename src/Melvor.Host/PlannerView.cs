@@ -278,7 +278,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         };
     }
 
-    /// <summary>Deprecated job for compatibility and parity tests. The interactive Planner uses WorldView.Start.</summary>
+    /// <summary>Runs the original Planner. Planner v2 starts its own job in WorldView.Start.</summary>
     public JobStatusDto<PlanResultDto> Start(PlanRequestDto req)
     {
         var ctx = Context(req);

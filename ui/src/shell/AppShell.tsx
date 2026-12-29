@@ -11,10 +11,11 @@ import { loadCheckUpdates, saveCheckUpdates, useUpdateCheck } from "../data/upda
 import { UpdateBanner, UpdateSettings } from "./Updates";
 import { WhatsNewDialog } from "./WhatsNew";
 import { shouldShowWhatsNew } from "../whatsnew/notes";
+import { planTabs as classicTabs, usePlan as useClassicPlan } from "../classic/planStore";
 import { planTabs, usePlan } from "../data/planStore";
 import { jobPercent } from "../data/usePolledJob";
 
-export type ScreenId = "items" | "detail" | "tree" | "enemies" | "calc" | "sim" | "combatsim" | "quests" | "live" | "money" | "food" | "planner";
+export type ScreenId = "items" | "detail" | "tree" | "enemies" | "calc" | "sim" | "combatsim" | "quests" | "live" | "money" | "food" | "classic" | "planner";
 
 interface NavItem {
   id: ScreenId;
@@ -35,7 +36,8 @@ const NAV_ITEMS: NavItem[] = [
   { id: "live", label: "Live & Stats", icon: "◉", hint: "What you're doing now" },
   { id: "money", label: "Money making", icon: "◈", hint: "Best GP per hour" },
   { id: "food", label: "Food", icon: "♨", hint: "Best HP per hour of cooking" },
-  { id: "planner", label: "Planner", icon: "☰", hint: "Goals, supplies & upgrades" },
+  { id: "classic", label: "Planner", icon: "☰", hint: "Goals: time & resources" },
+  { id: "planner", label: "Planner v2 (Beta)", icon: "⇶", hint: "Goals, supplies & upgrades" },
 ];
 
 export interface AppShellProps {
@@ -82,6 +84,9 @@ function markHelpSeen(screen: string) {
 
 export function AppShell({ screen, onNavigate, status, mock, onStatusClick, onOpenFolders, children }: AppShellProps) {
   const [collapsed, setCollapsed] = useState(loadCollapsed);
+  const classic = useClassicPlan();
+  const classicGoals = classicTabs(classic.goals, classic.meta).filter((t) => !t.meta.done).length;
+  const classicBadge = classic.status && !classic.status.finished ? jobPercent(classic.status.fraction) : classicGoals || undefined;
   const plan = usePlan();
   const planGoals = planTabs(plan.goals, plan.meta).filter((t) => !t.meta.done).length;
   const planBadge = plan.status && !plan.status.finished ? jobPercent(plan.status.fraction) : planGoals ? String(planGoals) : undefined;
@@ -180,6 +185,7 @@ export function AppShell({ screen, onNavigate, status, mock, onStatusClick, onOp
             </div>
             {NAV_ITEMS.map((item) => {
               const active = item.id === screen;
+              const badge = item.id === "classic" ? classicBadge : item.id === "planner" ? planBadge : undefined;
               return (
                 <button
                   key={item.id}
@@ -197,7 +203,7 @@ export function AppShell({ screen, onNavigate, status, mock, onStatusClick, onOp
                   <span className="nav-text">
                     <span className="nav-label">
                       {item.label}
-                      {item.id === "planner" && planBadge ? <span className="nav-badge">{planBadge}</span> : null}
+                      {badge ? <span className="nav-badge">{badge}</span> : null}
                     </span>
                     <span className="nav-hint">{item.hint}</span>
                   </span>

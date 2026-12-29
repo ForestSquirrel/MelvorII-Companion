@@ -35,8 +35,11 @@ on first run. The downloads contain neither. Games By Malcs does not endorse or 
 - **Live & Stats**: what your character is doing right now, rates for that activity, auroras,
   pets, openables, masteries and astrology.
 - **Money making**: the best GP per hour you can make right now.
-- **Planner** turns goals into ordered steps, tracks progress from your saves and shows the
-  supplies you need, the upgrades worth taking and what will be left in your bank.
+- **Planner** brings back the v0.7.3 goal tabs, automatic calculations and live checklist.
+  Use **+ Plan** to add a goal or another target to an existing tab.
+- **Planner v2 (Beta)** compares routes and upgrades, follows a plan across saves and
+  projects your future bank. Use **+ v2** to add a goal. Each planner keeps its own
+  goals and settings. Existing v2 plans stay in v2.
 - Themes, including two light ones.
 
 | | |

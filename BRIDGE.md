@@ -97,7 +97,7 @@ How to handle it:
 | `GET /api/calc`, `GET /api/calc/{skill}` | Skilling calculators |
 | `GET /api/live` | Live activity |
 | `GET /api/money` | Money making. Each row gives direct `rawGp`, `sellGp` and `sells` per hour of the action. `supplyHours` and `supplyGp` fund that hour from scratch. `chainGp` is the net total per hour including supplies, (raw + sold − fees) / (1 + supply hours). When a supply has no repeatable source the net rate is absent and `missing` identifies the input. Full chain compares alternatives per skill and action. Gross tables use the original setup. |
-| `GET /api/mastery`, `GET /api/mastery/{skill}` | Mastery Guild tasks, progress and ranks. A task may carry `worldMode` to open the Planner by ID. |
+| `GET /api/mastery`, `GET /api/mastery/{skill}` | Mastery Guild tasks, progress and ranks. A task may carry `worldMode` to open Planner v2 by ID. |
 | `GET /api/mastery-task/enemies?task=` | Enemies a combat mastery task can be done on (`EligibleEnemy[]`), with their never-found loot |
 | `GET /api/astrology` | Astrology nodes per constellation: taken, free points, requirements, time to next point |
 | `GET /api/astrology/rare?constellation=` | A constellation's rare things (`SimTarget[]`): expected rate, times seen in the save |
@@ -106,14 +106,14 @@ How to handle it:
 | `POST /api/combat/optimize`, `GET /api/combat/optimize/{id}`, `DELETE /api/combat/optimize/{id}` | Best loadout: a background job (`OptimizeRequest` → `JobStatus<OptimizeResult>`, one at a time; a new start cancels the running one), poll its progress (screening, then simulating) and result, cancel |
 | `POST /api/combat/sim`, `GET /api/combat/sim/{id}`, `DELETE /api/combat/sim/{id}` | Combat simulation: a background job (`SimRequest` → `JobStatus<SimResult>`; progress from the stop condition: hours, XP to the level, events, food eaten, else the compute-time cap), cancel |
 | `POST /api/combat/train`, `GET /api/combat/train/{id}`, `DELETE /api/combat/train/{id}` | Training spots: start a background search (`TrainRequest` → `TrainStatus`, one job at a time; a new start cancels the running one), poll its progress and partial results, cancel |
-| `POST /api/plan`, `GET /api/plan/{id}`, `DELETE /api/plan/{id}` | Deprecated legacy job for clients using `PlanGoal[]` and `PlanResult`. Use `/api/world/plan` with `mode: "sequence"` for ordered goals. |
-| `GET /api/plan/inputs?skills=&combat=` | Deprecated signature of the skills and combat setup used by a legacy result. |
-| `GET /api/plan/progress`, `POST /api/plan/progress` | Deprecated XP and step progress against a legacy baseline. Use `GET /api/world/track` for current progress. |
+| `POST /api/plan`, `GET /api/plan/{id}`, `DELETE /api/plan/{id}` | Planner job using `ClassicPlanGoal[]` and `PlanResult`. |
+| `GET /api/plan/inputs?skills=&combat=` | Signature of the skills and combat setup used by a Planner result. |
+| `GET /api/plan/progress`, `POST /api/plan/progress` | Planner XP and step progress against the supplied baseline. |
 | `GET /api/plan/lists/defaults` | Starting item lists for new goal tabs. The whitelist starts empty and the blacklist excludes geode pickaxes. |
 | `GET /api/plan/passive-setup` | Farming plot categories, composts and saved Ranching pastures (`PlanPassiveSetup`). |
 | `GET /api/plan/mastery-task?task=` | Import the unfinished requirements of a Mastery Guild task as editable plan goals (`PlanTask`). |
-| `GET /api/world/skills` | Skills available to the Planner with their current XP levels and combat flag (`WorldGoalSkill[]`). |
-| `POST /api/world/plan`, `GET /api/world/plan/{id}`, `DELETE /api/world/plan/{id}` | The Planner runs one background job at a time (`WorldPlanRequest` → `JobStatus<WorldPlanResult>`). Mode `goal` trains a skill or a group of combat skills to a level, optionally followed by more levels in `then`. Mode `sequence` combines skill levels, techniques, items, actions, enemy fights, combat drops and checklist lines in order. Mode `technique` trains an Agility technique to its level target. Mode `actions` counts one or more named rows. Mode `item` targets owned stock or new finds. Mode `kills` counts kills, HP damage, qualifying hits or evades across one or more eligible enemies, optionally by style or stance. Mode `task` plans a combat Mastery Guild task (`taskId`). Both modes accept another enemy goal (`secondFight`) or Guild task (`secondTaskId`). Mode `skilltask` plans one skilling, combat level, Slayer assignment, Prayer loot, equipment, Astrology node, sighting, Hunting journal, skill pet or passive production Guild task by ID. Mode `drops` collects `quantity` more of `item` from fights. Mode `slayer` follows a master’s assignments toward a completion count, coin balance or level. The result gives the next step and its end event, a comparison with the default plan, choices with hours saved, alternatives, confidence and any reason the goal is out of reach. Upgrade actions can buy a shop upgrade, equip gear, unlock an Astrology node or earn a Guild rank. Totals include time spent getting supplies, studying and completing tasks. Mode `advance` ranks skills by hours saved over the next `hours` on reference goals. The generated list covers skilling. Supply `goals` to include combat training. `freeInputs` makes inputs free. The server ignores the retired `awayHours` field. DTOs live in `WorldView.cs` |
+| `GET /api/world/skills` | Skills available to Planner v2 with their current XP levels and combat flag (`WorldGoalSkill[]`). |
+| `POST /api/world/plan`, `GET /api/world/plan/{id}`, `DELETE /api/world/plan/{id}` | Planner v2 runs one background job at a time (`WorldPlanRequest` → `JobStatus<WorldPlanResult>`). Mode `goal` trains a skill or a group of combat skills to a level, optionally followed by more levels in `then`. Mode `sequence` combines skill levels, techniques, items, actions, enemy fights, combat drops and checklist lines in order. Mode `technique` trains an Agility technique to its level target. Mode `actions` counts one or more named rows. Mode `item` targets owned stock or new finds. Mode `kills` counts kills, HP damage, qualifying hits or evades across one or more eligible enemies, optionally by style or stance. Mode `task` plans a combat Mastery Guild task (`taskId`). Both modes accept another enemy goal (`secondFight`) or Guild task (`secondTaskId`). Mode `skilltask` plans one skilling, combat level, Slayer assignment, Prayer loot, equipment, Astrology node, sighting, Hunting journal, skill pet or passive production Guild task by ID. Mode `drops` collects `quantity` more of `item` from fights. Mode `slayer` follows a master’s assignments toward a completion count, coin balance or level. The result gives the next step and its end event, a comparison with the default plan, choices with hours saved, alternatives, confidence and any reason the goal is out of reach. Upgrade actions can buy a shop upgrade, equip gear, unlock an Astrology node or earn a Guild rank. Totals include time spent getting supplies, studying and completing tasks. Mode `advance` ranks skills by hours saved over the next `hours` on reference goals. The generated list covers skilling. Supply `goals` to include combat training. `freeInputs` makes inputs free. The server ignores the retired `awayHours` field. DTOs live in `WorldView.cs` |
 | `GET /api/world/combat-tasks?withTaskId=` | Unfinished combat Mastery Guild tasks for the current save (`WorldGuildTask[]`). Each entry includes its skill, category, points, requirements, progress, accessible enemy count, search limit and any reason the planner cannot run it. The optional first ID adds `commonEnemies` for other available tasks. |
 | `GET /api/world/skill-tasks` | Unfinished skilling, combat level, Slayer assignment, Prayer loot, equipment, Astrology node, sighting and Hunting journal Guild tasks with saved progress and counting rules (`WorldSkillTask[]`). |
 | `GET /api/world/slayer` | Active assignments at unlocked Slayer masters, current Slayer level and coin balance (`WorldAssignments`). The picker and forecast DTOs live in `WorldView.Slayer.cs`. |
@@ -180,7 +180,21 @@ a drift log. For a useful comparison use the reported companion build. Phase dur
 wall-clock milliseconds between planner progress updates. Memory readings refer to the
 managed heap of the whole app. Timing can vary between machines and runs.
 
-### One Planner for goals and one-off questions
+### Two independent planners
+
+**Planner** uses the v0.7.3 goal tabs, automatic calculation and live progress
+in `ui/src/classic`. Its goals, settings, layout, checklist and result use
+`classic.*` in local storage. **Planner v2 (Beta)** keeps its existing
+`planner.*` storage, saved plans and world tracker. Each has its own job
+and cancellation endpoint. They share the read-only save, rate providers,
+default item lists, passive setup and Guild task lookup. Neither loads
+the other’s plan.
+
+**+ Plan** adds a goal or targets in Planner. **+ v2** adds a new goal in
+Planner v2. Shift-click also opens the selected planner. Training and Guild
+task previews open in v2.
+
+### Planner v2 (Beta) goals and one-off questions
 
 **Plan** edits ordered goal tabs and follows the open plan across saves.
 It shows the next instruction, progress and checklist controls above the goal.
@@ -320,11 +334,6 @@ Following, preserving counters for actions, sales, kills and drops.
   original calculation. **Original plan** restores the original view.
   A blocked sale or missing source hides stale instructions. A recorded
   combat death clears the stopped route.
-
-The compatibility routes for the old solver, input signature and progress
-emit `Deprecation: @1798329600`. Shared helper endpoints remain active.
-The original solver remains available for tests and comparisons. The
-Planner UI uses only the world model to calculate and follow a plan.
 
 ### Skill levels and XP targets
 
@@ -677,7 +686,7 @@ an earlier path. The legacy `goal` plus `then` form accepts skill levels only.
 The world model prices each part's `baselineHours` using its default
 route from the projected start of that goal. The list adds those times
 when all parts have a baseline. The UI calls this the default route.
-The deprecated solver used for comparison tests can count fractional actions. Here, item and technique goals and
+The original Planner can count fractional actions. In Planner v2, item and technique goals and
 level goals for Artisan skills, Cooking, Herblore and Firemaking finish
 whole actions. The last craft can carry XP past the target. A supplier
 in the same skill also advances that level.

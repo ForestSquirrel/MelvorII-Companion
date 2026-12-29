@@ -126,7 +126,7 @@ function DiagnosticDialog({ close }: { close: () => void }) {
       </header>
       {!review ? <div className="diagnostic-choose">
         {!options ? !error && "Loading recent calculations…" : <>
-          <label data-help="diagnostics.run"><strong>Calculation</strong>
+          <label data-help="diagnostics.run"><strong>Planner v2 (Beta) calculation</strong>
             <select value={runId} onChange={e => { setRunId(e.target.value); setSave(false); }}>
               {options.runs.map(t => <option key={t.id} value={t.id}>
                 {new Date(t.startedUtc).toLocaleString()} · {t.preview ? "Preview" : "Plan"} · {t.subject} · {t.state} · {(t.elapsedMs / 1000).toFixed(2)} s
@@ -135,7 +135,7 @@ function DiagnosticDialog({ close }: { close: () => void }) {
             </select>
           </label>
           <p>{runId ? "Includes inputs, timing and any result or error available when you open the review. Results can reveal inventory and progress."
-            : "Includes the app and game versions, system details and a GitHub summary. Run the planner to capture calculation timings."}</p>
+            : "Includes the app and game versions, system details and a GitHub summary. Run Planner v2 (Beta) to capture calculation timings."}</p>
           <strong>Optional attachments</strong>
           <label data-help="diagnostics.save">
             <input type="checkbox" checked={save} disabled={!options.hasSave} onChange={e => setSave(e.target.checked)} />
@@ -143,12 +143,12 @@ function DiagnosticDialog({ close }: { close: () => void }) {
           </label>
           <p className="diagnostic-warning">The maintainer can read your character name, ID, bank and all other saved data. Include this only if you want to share the entire save.</p>
           {plan.goals.length > 0 && <label data-help="diagnostics.plan">
-            <input type="checkbox" checked={draft} onChange={e => setDraft(e.target.checked)} />Current draft · {plan.goals.length} {plan.goals.length === 1 ? "goal" : "goals"}
+            <input type="checkbox" checked={draft} onChange={e => setDraft(e.target.checked)} />Current v2 draft · {plan.goals.length} {plan.goals.length === 1 ? "goal" : "goals"}
           </label>}
           {named.map(p => <label key={p.name} data-help="diagnostics.plan">
             <input type="checkbox" checked={selected.includes(p.name)}
               onChange={e => setSelected(e.target.checked ? [...selected, p.name] : selected.filter(n => n !== p.name))} />
-            Saved plan · {p.name}
+            Saved v2 plan · {p.name}
           </label>)}
         </>}
       </div> : <>

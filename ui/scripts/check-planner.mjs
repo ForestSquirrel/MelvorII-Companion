@@ -299,3 +299,49 @@ assert.equal(ranked.sequence[0].rankId, rank.rankId);
 const restoredRank = recoverPlan(ranked, () => "restored").goals[0];
 assert.deepEqual(worldGoal(restoredRank), worldGoal(rank));
 console.log("Planner requests, Guild ranks, migration, shared supplies, alternatives, replay, tree, forecasts and shared hunting passed");
+
+// Simulate an existing v2 installation, then edit both stores in the same browser.
+const storage = new Map([["planner.plan", JSON.stringify([rank])]]);
+globalThis.localStorage = {
+  getItem: key => storage.get(key) ?? null,
+  setItem: (key, value) => storage.set(key, value),
+  removeItem: key => storage.delete(key),
+};
+globalThis.window = { clearTimeout, setTimeout };
+const classic = await load("classic/planStore.ts");
+const v2 = await load("data/planStore.ts");
+const read = key => JSON.parse(storage.get(key));
+classic.addGoalTab([goals[0]]);
+classic.addTargets("group", [goals[1]]);
+classic.setLists({ whitelist: ["ore"] });
+classic.setMergeShared(true);
+classic.setOvernight(true);
+assert.deepEqual(read("planner.plan"), [rank]);
+assert.equal(storage.has("planner.lists"), false);
+assert.equal(storage.has("planner.mergeShared"), false);
+const grouped = read("classic.plan");
+assert.equal(grouped.length, 2);
+assert.equal(classic.planTabs(grouped, read("classic.goalMeta")).length, 1);
+v2.addGoalTab([goals[2]]);
+v2.setLists({ blacklist: ["ore"] });
+v2.setMergeShared(false);
+assert.deepEqual(read("planner.plan"), [rank, goals[2]]);
+assert.deepEqual(read("classic.lists").whitelist, ["ore"]);
+assert.equal(storage.get("classic.mergeShared"), "1");
+assert.deepEqual(read("classic.plan"), grouped);
+
+const calls = [];
+globalThis.fetch = async (path, init) => {
+  calls.push([path, init.method, init.body && JSON.parse(init.body)]);
+  if (init.method === "DELETE") return new Response(null, { status: 204 });
+  return Response.json({ jobId: "classic-job", finished: false });
+};
+await classic.computePlan("save");
+classic.cancelPlan();
+assert.equal(calls[0][0], "/api/plan");
+assert.equal(calls[0][2].overnight, true);
+assert.deepEqual(calls[0][2].goals.map(goal => goal.id), ["a", "b"]);
+assert.deepEqual(calls[1].slice(0, 2), ["/api/plan/classic-job", "DELETE"]);
+classic.clearPlan();
+assert.deepEqual(read("planner.plan"), [rank, goals[2]]);
+console.log("Planner storage, grouped targets, job routing and cancellation passed");

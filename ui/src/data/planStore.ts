@@ -11,7 +11,7 @@ import { plannerLayout } from "./plannerLayout";
 
 /**
  * The Planner's plan, kept outside the screen so it survives switching screens (and is saved in localStorage):
- * the ordered goals, and the host job working them out. Any tab can add goals ("+ Plan").
+ * the ordered goals, and the host job working them out. Other screens add goals with "+ v2".
  */
 export interface PlanState {
   goals: PlanGoal[];

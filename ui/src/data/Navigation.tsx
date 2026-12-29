@@ -22,8 +22,7 @@ export interface Navigation {
   openEnemy: (id: string) => void;
   /** Enemies screen, focused on a combat area or dungeon. */
   openArea: (id: string) => void;
-  /** The Planner screen. */
-  openPlanner: () => void;
+  openPlanner: (screen: "classic" | "planner") => void;
   openGuildTask: (link: GuildLink) => void;
   openTraining: (link: TrainingLink) => void;
 }

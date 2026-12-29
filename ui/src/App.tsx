@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { DiagnosticProvider } from "./shell/Diagnostics";
-import { useCallback, useState } from "react";
+import { lazy, Suspense, useCallback, useState } from "react";
 import type { ItemSummary } from "./api/types";
 import { AcquisitionTreeScreen } from "./screens/AcquisitionTreeScreen";
 import { ItemDetailScreen } from "./screens/ItemDetailScreen";
@@ -13,7 +13,6 @@ import { QuestsScreen } from "./screens/QuestsScreen";
 import { LiveScreen } from "./screens/LiveScreen";
 import { MoneyScreen } from "./screens/MoneyScreen";
 import { FoodScreen } from "./screens/FoodScreen";
-import { PlannerScreen } from "./screens/PlannerScreen";
 import { useHost } from "./api/useHost";
 import { GameDataProvider, useGameData } from "./data/GameDataContext";
 import { NavigationContext, type GuildLink, type TrainingLink } from "./data/Navigation";
@@ -21,6 +20,9 @@ import { SaveSelectScreen } from "./screens/SaveSelectScreen";
 import { GamePathsScreen } from "./screens/GamePathsScreen";
 import { AppShell } from "./shell/AppShell";
 import type { ScreenId } from "./shell/AppShell";
+
+const ClassicPlanner = lazy(() => import("./classic/PlannerScreen").then(m => ({ default: m.PlannerScreen })));
+const PlannerV2 = lazy(() => import("./screens/PlannerScreen").then(m => ({ default: m.PlannerScreen })));
 
 export default function App() {
   const host = useHost();
@@ -114,10 +116,10 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
           setPickingSave(false);
           setPickingFolders(false);
         },
-        openPlanner: () => {
+        openPlanner: (destination) => {
           setTrainingLink(undefined);
           setGuildLink(undefined);
-          setScreen("planner");
+          setScreen(destination);
           setPickingSave(false);
           setPickingFolders(false);
         },
@@ -189,9 +191,13 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
       {!pickingSave && !pickingFolders && screen === "live" ? <LiveScreen hostConnected={host.mode === "host"} /> : null}
       {!pickingSave && !pickingFolders && screen === "money" ? <MoneyScreen hostConnected={host.mode === "host"} /> : null}
       {!pickingSave && !pickingFolders && screen === "food" ? <FoodScreen hostConnected={host.mode === "host"} /> : null}
-      {!pickingSave && !pickingFolders && screen === "planner" ? (
-        <PlannerScreen hostConnected={host.mode === "host"} onOpenCalc={openCalc} saveReadAt={host.status.saveReadAt}
-          initialTask={guildLink} initialTraining={trainingLink} />
+      {!pickingSave && !pickingFolders && (screen === "classic" || screen === "planner") ? (
+        <Suspense fallback={<div className="boot">Loading planner…</div>}>
+          {screen === "classic" ? <ClassicPlanner hostConnected={host.mode === "host"} onOpenCalc={openCalc} /> : (
+            <PlannerV2 hostConnected={host.mode === "host"} onOpenCalc={openCalc} saveReadAt={host.status.saveReadAt}
+              initialTask={guildLink} initialTraining={trainingLink} />
+          )}
+        </Suspense>
       ) : null}
     </AppShell>
     </NavigationContext.Provider>

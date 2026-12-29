@@ -1704,7 +1704,7 @@ export interface HelpOverride {
 // ---------- Planner ----------
 
 /**
- * One goal of a plan (POST /api/plan). Kind "level": skill (calculator key) to target, by method (fastest |
+ * One editable Planner v2 goal. Kind "level": skill (calculator key) to target, by method (fastest |
  * selfsufficient | chosen: the fastest of rows); "action": a calculator row count times; "item": quantity of an item
  * (useBank: what the bank holds counts); "combat": skills (entity ids) to target, xpPerHour from a training spot (or
  * none: the planner searches); "note": a checklist line. group/groupLabel: the Mastery Guild task it came from.
@@ -1759,6 +1759,203 @@ export interface PlanGoal {
   label?: string;
   group?: string;
   groupLabel?: string;
+}
+
+/** Goals accepted by the original /api/plan solver, including per-goal Overnight settings. */
+export interface ClassicPlanGoal extends Omit<PlanGoal, "kind"> {
+  kind: "level" | "action" | "item" | "combat" | "kill" | "technique" | "note";
+  overnight?: boolean;
+}
+
+export interface PlanSegment {
+  skill: string;
+  row: ObjectRef;
+  fromLevel: number;
+  toLevel: number;
+  xpPerHour: number;
+  hours: number;
+  actions: number;
+  /** true: the stretch ran on the bank's own inputs; false: its inputs were got for it (sub-steps); absent: it spends none. */
+  bankInputs?: boolean;
+  /** The row without the toolbelt's consumables (potions, tools). */
+  noPotion?: boolean;
+  /** What this stretch makes and spends. */
+  makes?: PlanQuantity[];
+  uses?: PlanQuantity[];
+  /** Why the plan switched to this stretch from the one before ("Thug unlocks at level 44"); absent for the first. */
+  reason?: string;
+}
+
+/**
+ * A way to get a plan step's item: a calculator row, an enemy, a shop purchase, an openable or an upgrade; its rate now
+ * (0 for shop/open/upgrade: no time of their own), usable now.
+ */
+export interface PlanSource {
+  key: string;
+  name: string;
+  skill?: ObjectRef;
+  icon?: IconPath;
+  perHour: number;
+  available: boolean;
+  /** Hours per item with its inputs got from scratch (what the planner compares). */
+  hoursPerUnit?: number;
+  /** Why it isn't usable, or a warning (a rare drop from an openable). */
+  note?: string;
+  kind: "row" | "enemy" | "shop" | "open" | "upgrade" | "farm" | "ranch";
+  /** Shop purchases, upgrades, openables: what one item takes (items and currencies). */
+  takes?: PlanQuantity[];
+}
+
+/** A goal worked out; children: the inputs an item goal got first. hours: its own; totalHours: with children. */
+export interface PlanStep {
+  goalId: string;
+  title: string;
+  hours: number;
+  /** Of hours: waiting on plots or pastures (passive lanes) to produce what the step takes. */
+  wait?: number;
+  /** The passive lane the step took its item from. */
+  lane?: string;
+  totalHours: number;
+  reached: boolean;
+  item?: ObjectRef;
+  skill?: string;
+  rowId?: string;
+  /** The training spot a combat goal searched (enemy, loadout, XP per hour). */
+  combat?: TrainSpot;
+  /** An item step that fights an enemy for its drops (current gear), and the kills that takes. */
+  enemy?: ObjectRef;
+  kills: number;
+  /** The fight's best loadout you own (searched on request); absent: current gear. */
+  loadout?: OptimizeCandidate;
+  /** Every enemy you can reach that drops the step's item. */
+  droppedBy: ObjectRef[];
+  /** The item's source ("row:skill/rowId", "enemy:id" or "buy") and every option, available first, fastest first. */
+  source?: string;
+  sources: PlanSource[];
+  /** Calculator options that shape this step's rows (hunting setup), with the goal's choices selected. */
+  options?: CalcOption[];
+  segments: PlanSegment[];
+  skills: PlanSkillChange[];
+  consumed: PlanQuantity[];
+  produced: PlanQuantity[];
+  missing: PlanQuantity[];
+  fromBank: PlanQuantity[];
+  /** Whitelisted items the step used: free, never spent from the bank or missing. */
+  free?: PlanQuantity[];
+  /** Currencies spent (shop purchases: GP). */
+  currencies?: PlanQuantity[];
+  notes: string[];
+  children: PlanStep[];
+  /** An item step's quantity (its title's number): got from the bank, made, or missing. */
+  quantity?: number;
+  /** A fight shared by several combat goals: goal id → what it advances of that goal (in its measure). Its hours are on the first of them in plan order. */
+  advances?: Record<string, number>;
+}
+
+export interface PlanResult {
+  steps: PlanStep[];
+  totalHours: number;
+  skills: PlanSkillChange[];
+  shopping: PlanShopping[];
+  bankChange: PlanQuantity[];
+  notes: string[];
+  /** Skills (entity ids) whose level shaped the plan, whether it used the combat setup, and their state when computed. */
+  inputSkills: string[];
+  usesCombat: boolean;
+  inputSignature: string;
+  /** Bank count of every item a step is about, when the plan was computed (for live progress). */
+  startBank: Record<string, number>;
+  /** Whitelisted items the whole plan used (free). */
+  free?: PlanQuantity[];
+  /** Currencies the whole plan spends (shop purchases: GP, taken as free). */
+  currencies?: PlanQuantity[];
+  /** Farming plots and pastures the plan used: hours, waits, what they gave and took, XP. */
+  passive?: PlanPassive[];
+  /** What the save's pastures use over the plan's hours (Food, Treats, Maintenance, Replacements): not in the steps. */
+  ranchUpkeep?: PlanUpkeep[];
+  /** Agility techniques the plan levels (skill = the technique). */
+  techniques?: PlanSkillChange[];
+  /** Every item across the goals: goal key (tabId: group, else the goal's id) → its need, bank, make and buy. */
+  demand?: PlanDemand[];
+  /** Steps two or more goals have (same calculator rows, enemy and loadout, or training spot), merged. */
+  sharedSteps?: PlanSharedStep[];
+  /** What the save held when the plan was computed (XP per skill, bank of every item the plan touches): live progress is measured from it. */
+  baseline?: PlanBaseline;
+  /** Merged mode: the plan's total without the shared steps run first (set when merging changed the plan). Steps of goal ids "shared:<item>" are those run first. */
+  unmergedHours?: number;
+}
+
+export interface PlanBaseline {
+  xp: Record<string, number>;
+  bank: Record<string, number>;
+}
+
+/** One plan step for live progress (POST /api/plan/progress): path in the step tree ("0/2/1"), own hours, makes, spends, XP. */
+export interface PlanTrackNode {
+  path: string;
+  goalId: string;
+  item?: string;
+  hours: number;
+  produced: Record<string, number>;
+  consumed: Record<string, number>;
+  xp: { skill: string; startXp: number; xpGained: number }[];
+}
+
+/** Live progress against the current save: share done (0–1) per step path and per goal id; the save's XP per skill. */
+export interface PlanTrack {
+  nodes: Record<string, number>;
+  goals: Record<string, number>;
+  xp: Record<string, number>;
+}
+
+/** One goal's share of an item: needed (spent by its steps, plus an item target's quantity), from bank, made, missing. */
+export interface PlanDemandShare {
+  need: number;
+  bank: number;
+  make: number;
+  buy: number;
+}
+
+export interface PlanDemand {
+  item: ObjectRef;
+  perGoal: Record<string, PlanDemandShare>;
+}
+
+/** One goal's part of a shared step: hours, actions, kills, and how many of its main item it makes. */
+export interface PlanSharedShare {
+  hours: number;
+  actions: number;
+  kills: number;
+  quantity: number;
+}
+
+export interface PlanSharedStep {
+  key: string;
+  title: string;
+  item?: ObjectRef;
+  /** The calculator row (icon), when it is one. */
+  row?: ObjectRef;
+  skillName?: string;
+  enemy?: ObjectRef;
+  perGoal: Record<string, PlanSharedShare>;
+  /** All goals' hours together. */
+  hours: number;
+}
+
+export interface PlanPassive {
+  lane: string;
+  name: string;
+  kind: "farm" | "ranch";
+  hours: number;
+  waited: number;
+  gave: PlanQuantity[];
+  took: PlanQuantity[];
+  xp: { skill: ObjectRef; xp: number }[];
+}
+
+export interface PlanUpkeep {
+  kind: string;
+  items: PlanQuantity[];
 }
 
 export interface PlanSkillChange {
@@ -1818,7 +2015,7 @@ export interface PlanTask {
   name: string;
   skill: ObjectRef;
   points: number;
-  goals: PlanGoal[];
+  goals: ClassicPlanGoal[];
 }
 
 // ---------- Planner (world model) ----------
