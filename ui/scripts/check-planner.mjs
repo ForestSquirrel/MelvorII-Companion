@@ -351,10 +351,13 @@ assert.deepEqual(calls[1].slice(0, 2), ["/api/plan/classic-job", "DELETE"]);
 const { exportGoal } = await load("classic/exportGoal.ts");
 const stableTab = classic.planTabs(grouped, draft.meta)[0];
 stableTab.meta = { ...stableTab.meta, done: true, fightSupplies: false };
+stableTab.goals[0] = { ...stableTab.goals[0], groupLabel: "Smelting", overnight: true };
+const originalTargets = structuredClone(stableTab.goals);
 const betaWorkspace = { drafts: [] };
 const beforeExport = new Map(storage);
 const plansKey = "melvor-calc.worldPlans";
 const exported = exportGoal(stableTab, "Smelting", draft, "Cautious", betaWorkspace).saved;
+assert.deepEqual(stableTab.goals, originalTargets);
 assert.equal(exported.name, "[StableExport] Smelting");
 assert.equal(exported.result, undefined);
 assert.equal(exported.editor.tab, "overview");
@@ -363,8 +366,7 @@ assert.equal(exported.editor.goals.length, 2);
 assert.equal(new Set(exported.editor.goals.map(g => g.id)).size, 2);
 for (const g of exported.editor.goals) {
   assert.ok(!["a", "b"].includes(g.id));
-  assert.equal(g.group, undefined);
-  assert.equal(g.overnight, undefined);
+  for (const key of ["group", "groupLabel", "overnight"]) assert.ok(!(key in g));
   assert.equal(exported.editor.meta[g.id].done, undefined);
   assert.equal(exported.editor.meta[g.id].fightSupplies, false);
 }

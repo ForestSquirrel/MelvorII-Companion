@@ -14,7 +14,11 @@ export function exportGoal(tab: PlanTab, name: string, stable: Pick<PlanState, "
   const meta: PlanDocument["meta"] = {};
   let hunting: PlanDocument["hunting"];
   for (const [i, target] of tab.goals.entries()) {
-    const { group, groupLabel, overnight, options, ...fields } = target;
+    const { options, ...fields } = target;
+    // Each target becomes its own Beta goal. Strip Stable settings from the copy only.
+    delete fields.group;
+    delete fields.groupLabel;
+    delete fields.overnight;
     const goal = { ...fields, id: newGoalId() };
     if (!worldGoal(goal)) return { error: `Complete target ${i + 1} before copying this goal to Beta.` };
     goals.push(goal);
