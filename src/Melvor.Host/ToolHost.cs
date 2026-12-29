@@ -236,22 +236,16 @@ public static class ToolHost
         });
         api.MapGet("/combat/slayer/{id}", (string id) => sim.SlayerMastersStatus(id) is { } s ? Results.Ok(s) : Results.NotFound());
         api.MapDelete("/combat/slayer/{id}", (string id) => sim.CancelSlayerMasters(id) ? Results.NoContent() : Results.NotFound());
-        // Compatibility with older clients and comparison tests. The Planner screen only
-        // submits world jobs. Lists, passive setup and task import below remain shared.
-        var legacy = api.MapGroup("/plan").WithMetadata(new ObsoleteAttribute("Use /api/world/plan and /api/world/track."));
-        legacy.AddEndpointFilter((context, next) =>
+        // Planner and Planner v2 have independent jobs, cancellation and progress.
+        var classic = api.MapGroup("/plan");
+        classic.MapPost("", (PlanRequestDto req) =>
         {
-            context.HttpContext.Response.Headers["Deprecation"] = "@1798329600"; // 2026-12-27 UTC
-            return next(context);
-        });
-        legacy.MapPost("", (PlanRequestDto req) =>
-        {
-            try { return Results.Ok(planner.Start(req)); }
+            try { return Results.Ok(planner.Start(req, diagnostics)); }
             catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
         });
-        legacy.MapGet("/{id}", (string id) => planner.Status(id) is { } s ? Results.Ok(s) : Results.NotFound());
-        legacy.MapDelete("/{id}", (string id) => planner.Cancel(id) ? Results.NoContent() : Results.NotFound());
-        // Planner accepts one active world-model job, with a separate tracker for the chosen result.
+        classic.MapGet("/{id}", (string id) => planner.Status(id) is { } s ? Results.Ok(s) : Results.NotFound());
+        classic.MapDelete("/{id}", (string id) => planner.Cancel(id) ? Results.NoContent() : Results.NotFound());
+        // Planner v2 accepts one active world-model job, with a separate tracker for the chosen result.
         api.MapPost("/world/plan", (WorldPlanRequestDto req) =>
         {
             try { return Results.Ok(world.Start(req)); }
@@ -306,12 +300,12 @@ public static class ToolHost
         });
         api.MapDelete("/world/track", () => { world.StopTracking(); return Results.NoContent(); });
         // The current save's state of what a plan depends on (compare with its InputSignature to know whether to recompute).
-        legacy.MapGet("/inputs", (string? skills, bool? combat) =>
+        classic.MapGet("/inputs", (string? skills, bool? combat) =>
             planner.Inputs((skills ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries), combat ?? false));
-        // Compatibility progress for clients that still send a legacy baseline.
-        legacy.MapGet("/progress", () => planner.Progress());
+        // The original Planner also shows XP before a baseline is available.
+        classic.MapGet("/progress", () => planner.Progress());
         // Live progress of a computed plan (its steps and baseline) against the current save: per step and per goal.
-        legacy.MapPost("/progress", (PlanTrackRequestDto req) => planner.Track(req));
+        classic.MapPost("/progress", (PlanTrackRequestDto req) => planner.Track(req));
         // The Planner's default whitelist (empty) and blacklist (geode pickaxes), for a first run.
         api.MapGet("/plan/lists/defaults", () => planner.DefaultLists());
         // The farming and ranching setup the plan can use (plots per category, composts, the save's pastures).

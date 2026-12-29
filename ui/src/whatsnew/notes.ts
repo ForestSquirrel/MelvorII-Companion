@@ -17,10 +17,21 @@ export interface WhatsNew {
   /** Identity of these notes (usually the release they ship with). Changing it shows the popup again. */
   version: string;
   title?: string;
-  /** Optional line under the title. */
+  /** Optional paragraphs under the title. Use blank lines and **bold**. */
   intro?: string;
   sections: WhatsNewSection[];
 }
+
+const v111: WhatsNew = {
+  version: "1.1.1",
+  title: "A note on the new Planner",
+  intro: `I apologize for shipping the new Planner before it was ready. In trying to expand its capabilities, I overlooked the simplicity and usability that many of you valued in the original.
+
+With **v1.1.1**, the original Planner is back, and the new Planner will remain available as an opt-in Beta. Both operate independently, with an option to transfer plans from the original to the Beta.
+
+Thank you for your honest feedback, patience, and support. I hope this strikes a better balance between preserving what already worked and exploring new possibilities.`,
+  sections: [],
+};
 
 const v110: WhatsNew = {
   version: "1.1.0",
@@ -100,7 +111,7 @@ const v100: WhatsNew = {
   ],
 };
 
-export const RELEASE_NOTES = [v110, v100] as const;
+export const RELEASE_NOTES = [v111, v110, v100] as const;
 const latest = RELEASE_NOTES[0];
 const SEEN_KEY = "melvor-calc.whatsNewHidden";
 

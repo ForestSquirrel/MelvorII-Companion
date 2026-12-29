@@ -278,8 +278,20 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         };
     }
 
-    /// <summary>Deprecated job for compatibility and parity tests. The interactive Planner uses WorldView.Start.</summary>
-    public JobStatusDto<PlanResultDto> Start(PlanRequestDto req)
+    /// <summary>Runs the original Planner. Planner v2 starts its own job in WorldView.Start.</summary>
+    public JobStatusDto<PlanResultDto> Start(PlanRequestDto req, PlannerDiagnostics? diagnostics = null)
+    {
+        var run = save?.Current is { } current ? diagnostics?.Begin(current, req) : null;
+        try { return StartCalculation(req, run is null ? null : run.Observe); }
+        catch (Exception ex)
+        {
+            run?.Fail(ex.Message);
+            throw;
+        }
+    }
+
+    private JobStatusDto<PlanResultDto> StartCalculation(PlanRequestDto req,
+        Action<JobStatusDto<PlanResultDto>, string?>? observe)
     {
         var ctx = Context(req);
         var state = calc.State!;
@@ -304,7 +316,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             }
             var dto = Dto(result, (Rates)rates, planned, state, Key) with { UnmergedHours = plain };
             return new JobStatusDto<PlanResultDto>(job.Id, "done", goals.Count, goals.Count, 1, 0, true, null, dto);
-        });
+        }, observe: observe);
         return Status(job.Id)!;
     }
 

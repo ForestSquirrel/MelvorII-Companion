@@ -23,13 +23,24 @@ internal sealed class PlannerDiagnostics(string appVersion, string gameVersion)
     private readonly Lock _gate = new();
     private readonly List<Run> _recent = [];
 
-    internal Run Begin(SaveFile save, WorldPlanRequestDto request, bool preview)
+    private static string Goals(int count) => $"{count} goal{(count == 1 ? "" : "s")}";
+
+    internal Run<WorldPlanResultDto> Begin(SaveFile save, WorldPlanRequestDto request, bool preview) =>
+        Remember(new Run<WorldPlanResultDto>(save, request, preview, "beta",
+            request.Sequence is { Count: > 0 } goals ? Goals(goals.Count)
+                : request.Skill ?? request.TaskId ?? request.Item ?? request.Enemy ?? request.Mode));
+
+    internal Run<PlanResultDto> Begin(SaveFile save, PlanRequestDto request) =>
+        Remember(new Run<PlanResultDto>(save, request, false, "stable", Goals(request.Goals.Count)));
+
+    private Run<T> Remember<T>(Run<T> run) where T : class
     {
-        var run = new Run(save, request, preview);
         lock (_gate)
         {
             _recent.Insert(0, run);
-            if (_recent.Count > 3) _recent.RemoveAt(3);
+            // Automatic recalculations in one planner must not evict the other planner's reports.
+            var expired = _recent.Where(r => r.Planner == run.Planner).Skip(3).FirstOrDefault();
+            if (expired is not null) _recent.Remove(expired);
         }
         return run;
     }
@@ -39,13 +50,22 @@ internal sealed class PlannerDiagnostics(string appVersion, string gameVersion)
         lock (_gate) return _recent.Where(r => r.Save.Header.Uuid == current?.Header.Uuid).ToArray();
     }
 
-    internal sealed record Timing(DateTime StartedUtc, bool Preview, string State, double ElapsedMs,
+    internal sealed record Timing(string Planner, DateTime StartedUtc, bool Preview, string State, double ElapsedMs,
         Dictionary<string, double> PhaseMs, long ManagedBytesBefore, long ManagedBytesNow, int? Rollouts);
 
-    internal sealed class Run(SaveFile save, WorldPlanRequestDto request, bool preview)
+    internal sealed class Run<T>(SaveFile save, object request, bool preview, string planner, string subject)
+        : Run(save, request, preview, planner, subject) where T : class
+    {
+        internal void Observe(JobStatusDto<T> status, string? error) =>
+            Record(status.Phase, status.Finished, status.Result, error);
+    }
+
+    internal abstract class Run(SaveFile save, object request, bool preview, string planner, string subject)
     {
         internal readonly SaveFile Save = save;
-        internal readonly WorldPlanRequestDto Request = request;
+        internal readonly object Request = request;
+        internal readonly string Planner = planner;
+        internal readonly string Subject = subject;
         internal readonly string Id = Guid.NewGuid().ToString("N");
         private readonly Lock _gate = new();
         private readonly DateTime _started = DateTime.UtcNow;
@@ -55,31 +75,31 @@ internal sealed class PlannerDiagnostics(string appVersion, string gameVersion)
         private long? _endMemory;
         private string _phase = "preparing";
         private double _last;
-        private WorldPlanResultDto? _result;
+        private object? _result;
         private string? _error;
 
-        internal void Fail(string error) => Observe(null, error);
+        internal void Fail(string error) => Record("failed", true, null, error);
 
-        internal void Observe(JobStatusDto<WorldPlanResultDto>? status, string? error)
+        protected void Record(string phase, bool finished, object? result, string? error)
         {
             lock (_gate)
             {
-                if (error is null && status is { Finished: false } && status.Phase == _phase) return;
-                if (error is not null || status?.Finished == true)
+                if (error is null && !finished && phase == _phase) return;
+                if (error is not null || finished)
                 {
                     _clock.Stop();
                     _endMemory = GC.GetTotalMemory(false);
                     _error = error;
-                    _result = status?.Result;
+                    _result = result;
                 }
                 double elapsed = _clock.Elapsed.TotalMilliseconds;
                 _durations[_phase] = _durations.GetValueOrDefault(_phase) + elapsed - _last;
                 _last = elapsed;
-                _phase = status?.Phase ?? "failed";
+                _phase = phase;
             }
         }
 
-        internal (Timing Timing, WorldPlanResultDto? Result, string? Error) Snapshot()
+        internal (Timing Timing, object? Result, string? Error) Snapshot()
         {
             lock (_gate)
             {
@@ -87,8 +107,8 @@ internal sealed class PlannerDiagnostics(string appVersion, string gameVersion)
                 var phases = new Dictionary<string, double>(_durations);
                 if (_clock.IsRunning) phases[_phase] = phases.GetValueOrDefault(_phase) + elapsed - _last;
                 string state = _clock.IsRunning ? "running" : _error switch { null => "completed", "Cancelled." => "cancelled", _ => "failed" };
-                return (new(_started, preview, state, elapsed, phases, _memory, _endMemory ?? GC.GetTotalMemory(false),
-                    _result?.Rollouts), _result, _error);
+                return (new(Planner, _started, preview, state, elapsed, phases, _memory, _endMemory ?? GC.GetTotalMemory(false),
+                    (_result as WorldPlanResultDto)?.Rollouts), _result, _error);
             }
         }
     }
@@ -96,36 +116,38 @@ internal sealed class PlannerDiagnostics(string appVersion, string gameVersion)
     internal DiagnosticRunListDto Runs(SaveFile? current) => new(current is not null, Recent(current).Select(run =>
     {
         var t = run.Snapshot().Timing;
-        var req = run.Request;
-        string subject = req.Sequence is { Count: > 0 } goals
-            ? $"{goals.Count} goal{(goals.Count == 1 ? "" : "s")}"
-            : req.Skill ?? req.TaskId ?? req.Item ?? req.Enemy ?? req.Mode;
-        return new DiagnosticRunDto(run.Id, subject, t.StartedUtc, t.Preview, t.State, t.ElapsedMs);
+        return new DiagnosticRunDto(run.Id, run.Planner, run.Subject, t.StartedUtc, t.Preview, t.State, t.ElapsedMs);
     }).ToArray());
 
     internal DiagnosticReviewDto Capture(SaveFile? current, DiagnosticReviewRequest request)
     {
         var run = request.RunId is null ? null : Recent(current).FirstOrDefault(r => r.Id == request.RunId)
             ?? throw new InvalidOperationException("This calculation expired. Reopen diagnostics to choose another.");
+        var planner = run?.Planner ?? (request.Planner == "stable" ? "stable" : "beta");
+        var label = planner == "stable" ? "Planner (Stable)" : "Planner v2 (Beta)";
         var save = run?.Save ?? current;
         var snapshot = run?.Snapshot();
         var files = new Dictionary<string, string>();
-        var report = $"Companion {appVersion} · Game {gameVersion}";
+        var report = $"Companion {appVersion} · Game {gameVersion} · {label}";
         if (snapshot is { } s)
-            report += $"\nPlanner {(s.Timing.Preview ? "preview" : "calculation")} {s.Timing.State} after {s.Timing.ElapsedMs:F0} ms";
+            report += $"\n{(s.Timing.Preview ? "Preview" : "Calculation")} {s.Timing.State} after {s.Timing.ElapsedMs:F0} ms";
         files["report.md"] = report + "\n\nSteps to reproduce\n\nExpected result\n\nActual result\n";
         files["environment.json"] = JsonSerializer.Serialize(new
         {
-            appVersion, gameVersion, os = RuntimeInformation.OSDescription,
+            appVersion, gameVersion, planner, os = RuntimeInformation.OSDescription,
             architecture = RuntimeInformation.ProcessArchitecture.ToString(), runtime = RuntimeInformation.FrameworkDescription,
             logicalProcessors = Environment.ProcessorCount, availableMemoryBytes = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes
         }, Json);
         if (snapshot is { } data)
         {
             files["performance.json"] = JsonSerializer.Serialize(data.Timing, Json);
-            files["request.json"] = JsonSerializer.Serialize(run!.Request, Json);
+            // Keep the request self-describing even if the user excludes environment.json.
+            var input = JsonSerializer.SerializeToNode(run!.Request, Json)!;
+            input["planner"] = planner;
+            files["request.json"] = input.ToJsonString(Json);
             if (data.Result is { } result)
-                files["result.json"] = JsonSerializer.Serialize(result with { TrackingId = null }, Json);
+                files["result.json"] = JsonSerializer.Serialize(
+                    result is WorldPlanResultDto world ? world with { TrackingId = null } : result, Json);
             if (data.Error is { } error)
                 files["errors.log"] = error.Contains('/') || error.Contains('\\')
                     ? "The error message was omitted because it may contain a file path." : error;
@@ -174,7 +196,8 @@ internal sealed class PlannerDiagnostics(string appVersion, string gameVersion)
                 ? Convert.FromBase64String(p.Value) : Encoding.UTF8.GetBytes(p.Value));
             using var recipient = DiagnosticArchive.Recipient();
             var zip = DiagnosticArchive.Seal(files, recipient);
-            string name = $"melvor-report-{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.zip";
+            var planner = request.Planner == "stable" ? "stable" : "v2-beta";
+            string name = $"melvor-report-{planner}-{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.zip";
             if (pickFolder is null) return Results.File(zip, "application/zip", name);
             var folder = pickFolder("diagnostics", null);
             if (folder is null) return Results.NoContent();

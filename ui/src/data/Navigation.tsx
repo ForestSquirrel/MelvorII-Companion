@@ -16,14 +16,15 @@ export interface GuildLink {
   id: string;
 }
 
+export type PlannerScreenId = "classic" | "planner";
+
 export interface Navigation {
   openItem: (id: string) => void;
   /** Enemies screen, focused on an enemy. */
   openEnemy: (id: string) => void;
   /** Enemies screen, focused on a combat area or dungeon. */
   openArea: (id: string) => void;
-  /** The Planner screen. */
-  openPlanner: () => void;
+  openPlanner: (screen: PlannerScreenId) => void;
   openGuildTask: (link: GuildLink) => void;
   openTraining: (link: TrainingLink) => void;
 }
