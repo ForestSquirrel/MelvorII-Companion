@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import mitLicense from "../../../LICENSE?raw";
 import agplLicense from "../../../src/Melvor.Calc/World/LICENSE?raw";
+import { HelpProse } from "../help/HelpPanel";
 import { RELEASE_NOTES, saveWhatsNewHidden, shouldShowWhatsNew } from "../whatsnew/notes";
 
 const REPO = "https://github.com/ForestSquirrel/MelvorII-Companion";
@@ -66,7 +67,7 @@ export function WhatsNewDialog({ onClose }: { onClose: () => void }) {
         <div key={n.version} className="modal-body" role="tabpanel" id="whatsnew-notes"
           aria-labelledby={`whatsnew-tab-${selected}`} tabIndex={0}>
           {n.title && <h3 className="panel-title">{n.title}</h3>}
-          {n.intro ? <p className="whatsnew-intro">{n.intro}</p> : null}
+          {n.intro ? <div className="whatsnew-intro"><HelpProse text={n.intro} /></div> : null}
           {n.sections.map((s, i) => (
             <section key={i} className={s.tone ? `whatsnew-section whatsnew-section--${s.tone}` : "whatsnew-section"}>
               {s.heading && <SectionHeading className="whatsnew-heading">{s.heading}</SectionHeading>}

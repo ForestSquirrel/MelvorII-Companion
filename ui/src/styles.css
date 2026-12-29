@@ -6268,9 +6268,13 @@ button.sync-badge:focus-visible,
 .whatsnew-modal .modal-body > .panel-title { margin: 6px 0; }
 
 .whatsnew-intro {
+  display: grid;
+  gap: 12px;
   margin: 8px 0 4px;
   line-height: 1.5;
 }
+
+.whatsnew-intro p { margin: 0; }
 
 .whatsnew-heading {
   margin: 12px 0 4px;
