@@ -2055,6 +2055,20 @@ public static class EventLoop
                 if (Busy) Row = null;
                 var timing = Timing(Row);
                 string? short0 = Row is null ? null : ShortOf(Row, S, timing, _isFree, online: _session.Online);
+                // The game unequips a depleted toolbelt consumable even while the player is away.
+                // Keep the same activity and recheck its remaining inputs at the unboosted rates.
+                if (_session is { Online: false, Capped: false } && short0 is not null &&
+                    Row is { Variant: null, EnemyId: null } held && held.Costs.ContainsKey(short0))
+                {
+                    var rows = held.Skill is { } key ? Tagged(key) : _rows;
+                    var bare = rows.FirstOrDefault(r => r.RowId == held.RowId && r.Variant == PlanRow.NoPotion);
+                    if (bare is { Unlocked: true } && !bare.Costs.ContainsKey(short0))
+                    {
+                        Row = bare;
+                        _phase = 0;
+                        continue;
+                    }
+                }
                 bool running = Row is not null && !(_session is { Online: false, Capped: true }) && short0 is null;
                 if (!running) _phase = 0;
                 var due = new List<(double Dt, WorldEvent Event)>();
