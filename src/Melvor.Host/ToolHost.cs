@@ -240,7 +240,7 @@ public static class ToolHost
         var classic = api.MapGroup("/plan");
         classic.MapPost("", (PlanRequestDto req) =>
         {
-            try { return Results.Ok(planner.Start(req)); }
+            try { return Results.Ok(planner.Start(req, diagnostics)); }
             catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
         });
         classic.MapGet("/{id}", (string id) => planner.Status(id) is { } s ? Results.Ok(s) : Results.NotFound());

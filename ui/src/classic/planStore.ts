@@ -412,6 +412,12 @@ function withMeta(goals: ClassicPlanGoal[], meta: Record<string, GoalMeta>): Rec
   return same ? meta : next;
 }
 
+/** Only editable draft data belongs in plans.json. Calculation results are reviewed separately. */
+export function captureStablePlan(plan: PlanState = state) {
+  const { goals, meta, tab, alwaysBestLoadout, overnight, mergeShared, fightSupplies, farming, loadout, whitelist, blacklist } = plan;
+  return { goals, meta, tab, alwaysBestLoadout, overnight, mergeShared, fightSupplies, farming, loadout, whitelist, blacklist };
+}
+
 export function usePlan(): PlanState {
   return useSyncExternalStore(
     (l) => {

@@ -2872,9 +2872,11 @@ export interface WorldTrack {
   driftLog?: string;
 }
 
+export type DiagnosticPlanner = "stable" | "beta";
+
 export type DiagnosticRunList = {
   hasSave: boolean;
-  runs: { id: string; subject: string; startedUtc: string; preview: boolean; state: string; elapsedMs: number }[];
+  runs: { id: string; planner: DiagnosticPlanner; subject: string; startedUtc: string; preview: boolean; state: string; elapsedMs: number }[];
 };
 
 export type DiagnosticReview = {

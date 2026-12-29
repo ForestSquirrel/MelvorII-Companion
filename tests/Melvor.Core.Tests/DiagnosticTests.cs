@@ -27,6 +27,8 @@ public partial class WorldViewTests
             var run = history.Begin(first, request, true);
             run.Observe(new("", "searching", 0, 1, 0, 0, false, null, null), null);
             var review = history.Capture(first, new(run.Id, false));
+            Assert.Contains("Planner v2 (Beta)", review.Files["report.md"]);
+            Assert.Equal("beta", Assert.Single(history.Runs(first).Runs).Planner);
             Assert.Null(review.SavePreview);
             Assert.Null(review.Components);
             Assert.DoesNotContain("save.bin", review.Files.Keys);
@@ -48,6 +50,51 @@ public partial class WorldViewTests
             for (int i = 0; i < 3; i++) history.Begin(later, request, false);
             Assert.Throws<InvalidOperationException>(() => history.Capture(later, new(run.Id, true)));
             Assert.Throws<IOException>(() => SaveFile.Decompress(original, 50));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [GameDataFact]
+    public async Task Stable_diagnostics_keep_their_own_history_and_replay_the_original_calculation()
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllBytes(path, ListSave(66, character: Guid.NewGuid()));
+            var first = SaveFile.Load(path);
+            using var watcher = new SaveWatcher(first);
+            var (_, _, _, _, _, _, _, planner) = ToolHost.CreatePlanner(new Lookups(TestEnv.Data, TestEnv.Index), watcher);
+            var history = new PlannerDiagnostics("test", "1.2");
+            var request = new PlanRequestDto([new PlanGoalDto("goal", "level", Skill: "fletching", Target: 67)]);
+            var job = planner.Start(request, history);
+            while (!job.Finished)
+            {
+                await Task.Delay(20);
+                job = planner.Status(job.JobId)!;
+            }
+            Assert.Null(job.Error);
+            Assert.NotNull(job.Result);
+            for (int i = 0; i < 4; i++) history.Begin(first, new WorldPlanRequestDto(Skill: "mining"), false);
+            var runs = history.Runs(first).Runs;
+            Assert.Equal(4, runs.Length);
+            var stable = Assert.Single(runs, r => r.Planner == "stable");
+            Assert.Equal("completed", stable.State);
+            Assert.Equal("1 goal", stable.Subject);
+            var review = history.Capture(first, new(stable.Id, false));
+            Assert.DoesNotContain("save.bin", review.Files.Keys);
+            Assert.Contains("Planner (Stable)", review.Files["report.md"]);
+            Assert.Contains("stable", review.Files["performance.json"]);
+            Assert.Contains("totalHours", review.Files["result.json"]);
+            Assert.DoesNotContain("rollouts", review.Files["performance.json"]);
+            var files = history.Capture(first, new(stable.Id, true)).Files;
+            var replay = DiagnosticReplay.ReplayCalculation(new Dictionary<string, byte[]>
+            {
+                ["save.bin"] = Convert.FromBase64String(files["save.bin"]),
+                ["request.json"] = Encoding.UTF8.GetBytes(files["request.json"])
+            }, new GameCache(TestEnv.CacheDir!));
+            var result = Assert.IsType<PlanResultDto>(replay);
+            Assert.Equal(job.Result.TotalHours, result.TotalHours, 6);
+            Assert.Equal("goal", Assert.Single(result.Steps).GoalId);
         }
         finally { File.Delete(path); }
     }

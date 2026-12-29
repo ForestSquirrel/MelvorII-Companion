@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { DiagnosticButton } from "../shell/Diagnostics";
 import type { CalcSkill } from "../api/types";
 import { useGameData } from "../data/GameDataContext";
 import {
@@ -132,6 +133,7 @@ export function PlanOptions({
           <button type="button" className="planner-pop-item" data-help="classic.farming" onClick={() => (close(), onFarming())}>
             Farming &amp; ranching
           </button>
+          <DiagnosticButton close={close} />
           {plan.goals.length ? (
             <button
               type="button"

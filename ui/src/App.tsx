@@ -35,9 +35,7 @@ export default function App() {
   }
   return (
     <GameDataProvider mode={host.mode} status={host.status}>
-      <DiagnosticProvider enabled={host.mode === "host"}>
-        <Main host={host} />
-      </DiagnosticProvider>
+      <Main host={host} />
     </GameDataProvider>
   );
 }
@@ -125,6 +123,7 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
   };
 
   return (
+    <DiagnosticProvider enabled={host.mode === "host"} planner={plannerMode === "classic" ? "stable" : "beta"}>
     <NavigationContext.Provider
       value={{
         openItem,
@@ -207,5 +206,6 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
       ) : null}
     </AppShell>
     </NavigationContext.Provider>
+    </DiagnosticProvider>
   );
 }

@@ -9618,6 +9618,7 @@ button.sync-badge:focus-visible,
 .diagnostic-choose label { display: flex; align-items: center; gap: 8px; cursor: pointer; overflow-wrap: anywhere; }
 .diagnostic-choose p { margin: 0 0 10px; }
 .diagnostic select { min-width: 0; background: var(--bg-input); border: 1px solid var(--border-strong); border-radius: 6px; padding: 6px; }
+.diagnostic-choose label > strong { min-width: 6rem; }
 .diagnostic-choose select { flex: 1; }
 .diagnostic input { accent-color: var(--accent); cursor: pointer; }
 .diagnostic-review { display: grid; grid-template-columns: 196px minmax(0, 1fr); gap: 16px; }

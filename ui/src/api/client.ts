@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import type {
   AstroConstellation,
+  DiagnosticPlanner,
   DiagnosticRunList,
   DiagnosticReview,
   AcquisitionNode,
@@ -236,16 +237,16 @@ export const diagnostics = {
   async runs(): Promise<DiagnosticRunList> {
     return (await diagnosticPost("runs", {})).json();
   },
-  async review(runId: string, includeSave: boolean): Promise<DiagnosticReview> {
-    return (await diagnosticPost("review", { runId: runId || null, includeSave })).json();
+  async review(planner: DiagnosticPlanner, runId: string, includeSave: boolean): Promise<DiagnosticReview> {
+    return (await diagnosticPost("review", { planner, runId: runId || null, includeSave })).json();
   },
-  async export(files: DiagnosticReview["files"]): Promise<string | undefined> {
-    const response = await diagnosticPost("export", { files });
+  async export(planner: DiagnosticPlanner, files: DiagnosticReview["files"]): Promise<string | undefined> {
+    const response = await diagnosticPost("export", { planner, files });
     if (response.status === 204) return;
     if (response.headers.get("content-type")?.startsWith("application/zip")) {
       const link = document.createElement("a");
       link.href = URL.createObjectURL(await response.blob());
-      link.download = "melvor-report.zip";
+      link.download = planner === "stable" ? "melvor-report-stable.zip" : "melvor-report-v2-beta.zip";
       link.click();
       window.setTimeout(() => URL.revokeObjectURL(link.href), 30000);
       return "Encrypted ZIP download requested.";

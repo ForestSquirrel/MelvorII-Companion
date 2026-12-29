@@ -127,20 +127,26 @@ How to handle it:
 | `GET /api/paths`, `PUT /api/paths`, `POST /api/paths/browse`, `POST /api/restart` | Game & save folders (`GamePaths`): the player's own folders in `settings.json` (`GameDir`, `SaveDir`; blank = automatic), else Steam (registry, `libraryfolders.vdf`, drive roots) and `%APPDATA%`. PUT validates (400 with the reason); a new save folder applies at once, a new game folder after `POST /api/restart` (the app relaunches with `--restart`). `browse` opens the Windows folder picker. All 404/400 in the CLI host (no `Paths`/`Restart`/`PickFolder` in `ToolHostOptions`). When no game folder works, the host starts in **setup mode**: only these routes, `/api/help` and `/api/status` (`state: "setup"`, `message`: why) |
 | `GET /api/help/{lang}` | The user's `help.<lang>.json` override for Help mode (`HelpOverride`: path + entries; 404 when none, 400 with the file's problem when it doesn't parse) from the settings folder or the exe's folder |
 | `POST /api/diagnostics/runs` | Recent calculations for the current character, newest first (`DiagnosticRunList`) |
-| `POST /api/diagnostics/review` | Freeze a report for `{ runId, includeSave }`. Use a null run ID to omit calculation data. Returns `DiagnosticReview`. |
-| `POST /api/diagnostics/export` | Encrypt the selected `{ files }` and ask for a destination. Returns `{ path }` or 204 on cancellation. In a browser the response is the ZIP download. |
+| `POST /api/diagnostics/review` | Freeze a report for `{ planner, runId, includeSave }`. Use a null run ID to omit calculation data. Returns `DiagnosticReview`. |
+| `POST /api/diagnostics/export` | Encrypt the selected `{ planner, files }` and ask for a destination. Returns `{ path }` or 204 on cancellation. In a browser the response is the ZIP download. |
 | `GET /icons/*` | Cached game icons (webp, missing-art fallback) |
 
 Bad requests return `{ "error": "..." }`; the client surfaces it as `ApiError.message`.
 
 ### Diagnostic reports
 
-Open **Report a bug** in the sidebar or under **Plan options**. The host keeps the last three
-Planner jobs in memory, including previews and cancellations. Each refers to the same save
+Open **Report a bug** in the sidebar or under **Plan options** in either planner. The dialog
+defaults to the workspace selection. Changing the planner in the dialog resets optional
+attachments and leaves the workspace unchanged. The host keeps the last three jobs for
+each planner in memory, including previews and cancellations. Each refers to the same save
 read as the calculation. A later autosave cannot replace it. A job that expires before review
 must be reselected. A report without a calculation can include the current save.
 
-The user explicitly selects any save, current draft and named plans. The review shows
+Runs, requests, timings, environment details and drafts identify the planner as `stable` or
+`beta`. The chosen run determines the version in the report. The GitHub summary and ZIP
+filename identify it even when the report has no calculation.
+
+The user explicitly selects any save, current draft and named v2 plans. The review shows
 the exact files and lets the user deselect each one. The readable save summary and
 component tree are local inspection aids. Only the original compressed payload goes into
 `save.bin`. It includes character identifiers and may include fields the companion cannot
@@ -175,7 +181,8 @@ Treat reports as untrusted input. Anyone with the public key can create one. Rev
 request before choosing replay and use a resource-limited environment for outside reports.
 The CLI decrypts the allowlisted files in memory. Replay uses `save.bin`, `request.json`
 and an existing game data cache, checking the game version when `environment.json` is present.
-It runs as a preview without polling the local player's save, installing a tracker or writing
+The CLI dispatches `request.json` to the Stable solver or a v2 preview. Older requests
+without a `planner` field use v2. Both run without polling the local player's save, installing a tracker or writing
 a drift log. For a useful comparison use the reported companion build. Phase durations are
 wall-clock milliseconds between planner progress updates. Memory readings refer to the
 managed heap of the whole app. Timing can vary between machines and runs.

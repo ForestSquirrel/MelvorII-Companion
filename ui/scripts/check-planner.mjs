@@ -337,6 +337,12 @@ globalThis.fetch = async (path, init) => {
   return Response.json({ jobId: "classic-job", finished: false });
 };
 await classic.computePlan("save");
+// Stable reports attach only editable settings and goals, even during a job with v2 goals in storage.
+const draft = classic.captureStablePlan();
+assert.deepEqual(JSON.parse(JSON.stringify(draft)).goals, grouped);
+assert.deepEqual(draft.whitelist, ["ore"]);
+assert.ok(draft.overnight && draft.mergeShared);
+for (const key of ["status", "result", "computedFor", "computedVersion", "error"]) assert.ok(!(key in draft));
 classic.cancelPlan();
 assert.equal(calls[0][0], "/api/plan");
 assert.equal(calls[0][2].overnight, true);
