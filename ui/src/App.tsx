@@ -15,7 +15,7 @@ import { MoneyScreen } from "./screens/MoneyScreen";
 import { FoodScreen } from "./screens/FoodScreen";
 import { useHost } from "./api/useHost";
 import { GameDataProvider, useGameData } from "./data/GameDataContext";
-import { NavigationContext, type GuildLink, type TrainingLink } from "./data/Navigation";
+import { NavigationContext, type GuildLink, type PlannerScreenId, type TrainingLink } from "./data/Navigation";
 import { SaveSelectScreen } from "./screens/SaveSelectScreen";
 import { GamePathsScreen } from "./screens/GamePathsScreen";
 import { AppShell } from "./shell/AppShell";
@@ -42,9 +42,20 @@ export default function App() {
   );
 }
 
+const PLANNER_MODE_KEY = "melvor-calc.plannerMode";
+
+function lastPlanner(): PlannerScreenId {
+  try {
+    return localStorage.getItem(PLANNER_MODE_KEY) === "beta" ? "planner" : "classic";
+  } catch {
+    return "classic";
+  }
+}
+
 function Main({ host }: { host: ReturnType<typeof useHost> }) {
   const { items, lookup } = useGameData();
   const [screen, setScreen] = useState<ScreenId>("items");
+  const [plannerMode, setPlannerMode] = useState(lastPlanner);
   const [trainingLink, setTrainingLink] = useState<TrainingLink>();
   const [guildLink, setGuildLink] = useState<GuildLink>();
   const [selected, setSelected] = useState<{ id: string; type: "Item" | "Pet" } | undefined>();
@@ -96,43 +107,38 @@ function Main({ host }: { host: ReturnType<typeof useHost> }) {
     setPickingFolders(false);
   };
 
+  // Sidebar and direct links always select the same workspace. Only the destination is shared.
+  const navigate = (id: ScreenId, training?: TrainingLink, guild?: GuildLink) => {
+    if (id === "classic" || id === "planner") {
+      setPlannerMode(id);
+      setPickingSave(false);
+      try {
+        localStorage.setItem(PLANNER_MODE_KEY, id === "planner" ? "beta" : "stable");
+      } catch {
+        /* session only */
+      }
+    }
+    setTrainingLink(training);
+    setGuildLink(guild);
+    setScreen(id);
+    setPickingFolders(false);
+  };
+
   return (
     <NavigationContext.Provider
       value={{
         openItem,
         openEnemy: (id) => openEnemies("enemy", id),
         openArea: (id) => openEnemies("area", id),
-        openTraining: (link) => {
-          setGuildLink(undefined);
-          setTrainingLink(link);
-          setScreen("planner");
-          setPickingSave(false);
-          setPickingFolders(false);
-        },
-        openGuildTask: (link) => {
-          setTrainingLink(undefined);
-          setGuildLink(link);
-          setScreen("planner");
-          setPickingSave(false);
-          setPickingFolders(false);
-        },
-        openPlanner: (destination) => {
-          setTrainingLink(undefined);
-          setGuildLink(undefined);
-          setScreen(destination);
-          setPickingSave(false);
-          setPickingFolders(false);
-        },
+        openTraining: (link) => navigate("planner", link),
+        openGuildTask: (link) => navigate("planner", undefined, link),
+        openPlanner: navigate,
       }}
     >
     <AppShell
       screen={screen}
-      onNavigate={(id) => {
-        setGuildLink(undefined);
-        setTrainingLink(undefined);
-        setScreen(id);
-        setPickingFolders(false);
-      }}
+      plannerMode={plannerMode}
+      onNavigate={navigate}
       status={host.status}
       mock={host.mode === "mock"}
       onStatusClick={() => {

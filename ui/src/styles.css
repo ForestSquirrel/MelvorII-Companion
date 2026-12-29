@@ -471,6 +471,105 @@ p {
   font-size: 10px;
 }
 
+.planner-nav {
+  --mode-color: var(--accent);
+  --mode-ink: color-mix(in srgb, var(--mode-color) 70%, var(--text));
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px 3px 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--mode-color) 4%, var(--bg-elevated));
+  transition: background-color .18s, border-color .18s;
+}
+
+.planner-nav[data-mode="beta"] { --mode-color: var(--warn); }
+
+.planner-nav[data-active="true"] {
+  background: color-mix(in srgb, var(--mode-color) 13%, var(--bg-elevated));
+  border-color: color-mix(in srgb, var(--mode-color) 55%, var(--border));
+  box-shadow: inset 2px 0 var(--mode-color);
+}
+
+.planner-nav button {
+  display: flex;
+  align-items: center;
+  border: none;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.planner-nav button:focus-visible {
+  outline: 2px solid var(--mode-color);
+  outline-offset: 1px;
+}
+
+.planner-nav-open {
+  flex: 1;
+  min-width: 0;
+  gap: 7px;
+  padding: 5px 0 5px 10px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+
+.planner-nav-open .nav-icon { color: var(--mode-color); }
+.planner-nav-open .nav-label { display: flex; flex-wrap: wrap; align-items: center; }
+.planner-nav-open .nav-hint { color: var(--text-muted); }
+.planner-nav-open:hover .nav-label { color: var(--mode-ink); }
+.planner-nav-open .nav-badge {
+  margin-left: 4px;
+  padding-inline: 4px;
+  background: color-mix(in srgb, var(--mode-color) 16%, transparent);
+  color: var(--mode-ink);
+}
+
+.planner-mode-switch {
+  flex: none;
+  justify-content: center;
+  gap: 5px;
+  min-width: 58px;
+  padding: 5px;
+  color: var(--mode-ink);
+  background: color-mix(in srgb, var(--mode-color) 15%, transparent);
+  font-size: 11px;
+  font-weight: 600;
+  transition: color .18s, background-color .18s;
+}
+
+.planner-mode-switch:hover { background: color-mix(in srgb, var(--mode-color) 26%, transparent); }
+
+.planner-mode-arrows {
+  display: grid;
+  gap: 2px;
+  width: 7px;
+  justify-content: center;
+}
+
+.planner-mode-arrows::before,
+.planner-mode-arrows::after {
+  content: "";
+  width: 4px;
+  height: 4px;
+  border-top: 1px solid;
+  border-left: 1px solid;
+  transform: rotate(45deg);
+}
+
+.planner-mode-arrows::after { transform: rotate(225deg); }
+
+.app-body--collapsed .planner-nav {
+  flex-direction: column;
+  width: 38px;
+  padding: 3px;
+  gap: 1px;
+}
+
+.app-body--collapsed .planner-nav-open { justify-content: center; padding: 4px; width: 100%; }
+.app-body--collapsed .planner-mode-switch { min-width: 0; padding: 4px 0; width: 100%; }
+
 .sidebar-footer {
   margin-top: auto;
   padding: 12px 10px 4px;

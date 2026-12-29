@@ -30,6 +30,7 @@
   "diagnostics.review": {"hover": "Freeze the selected details and inspect every file before exporting."},
   "shell.help": {"hover": "Explain what's on this screen (F1). Esc or a click closes it."},
   "shell.sync": {"hover": "Your save, followed live and never written. Click to switch."},
+  "shell.plannerMode": {"hover": "Switch between Stable and Beta. Each planner keeps its own goals, settings and progress.", "side": "right"},
   "shell.collapse": {"hover": "Collapse the sidebar to icons, or expand it again", "side": "right"},
   "shell.uiScale": {"hover": "Scales the whole app: Normal, Big or Extra large", "side": "right"},
   "shell.theme": {"hover": "Colour theme", "side": "right"},
@@ -54,8 +55,8 @@
   "nav.live": {"hover": "What you're doing now; collections", "side": "right"},
   "nav.money": {"hover": "Best GP per hour at your levels", "side": "right"},
   "nav.food": {"hover": "Which food heals the most per hour spent making it", "side": "right"},
-  "nav.classic": {"hover": "Goals in order: how long, what it takes. The badge counts goals.", "side": "right"},
-  "nav.planner": {"hover": "Plan goals, compare upgrades and follow the next activity across saves.", "side": "right"},
+  "nav.classic": {"hover": "Open the Stable planner for goal tabs, time estimates and supplies.", "side": "right"},
+  "nav.planner": {"hover": "Open Planner v2 (Beta) to compare upgrades and follow a plan across saves.", "side": "right"},
 
   "items.search": null,
   "items.found": null,

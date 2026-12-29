@@ -190,6 +190,10 @@ and cancellation endpoint. They share the read-only save, rate providers,
 default item lists, passive setup and Guild task lookup. Neither loads
 the other’s plan.
 
+The sidebar opens **Stable** by default. Switching modes or opening a planner
+through a direct link updates `melvor-calc.plannerMode` and shows that
+planner’s badge. The switch leaves both job slots and the v2 tracker alone.
+
 **+ Plan** adds a goal or targets in Planner. **+ v2** adds a new goal in
 Planner v2. Shift-click also opens the selected planner. Training and Guild
 task previews open in v2.

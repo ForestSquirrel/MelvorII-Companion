@@ -36,7 +36,8 @@ on first run. The downloads contain neither. Games By Malcs does not endorse or 
   pets, openables, masteries and astrology.
 - **Money making**: the best GP per hour you can make right now.
 - **Planner** brings back the v0.7.3 goal tabs, automatic calculations and live checklist.
-  Use **+ Plan** to add a goal or another target to an existing tab.
+  Use **+ Plan** to add a goal or another target to an existing tab. The **Stable / Beta**
+  switch beside Planner in the sidebar opens the other planner and remembers your choice.
 - **Planner v2 (Beta)** compares routes and upgrades, follows a plan across saves and
   projects your future bank. Use **+ v2** to add a goal. Each planner keeps its own
   goals and settings. Existing v2 plans stay in v2.
