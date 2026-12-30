@@ -314,6 +314,7 @@ const read = key => JSON.parse(storage.get(key));
 classic.addGoalTab([goals[0]]);
 classic.addTargets("group", [goals[1]]);
 classic.setLists({ whitelist: ["ore"] });
+classic.setLists({ sellByDefault: ["salmon"] });
 classic.setMergeShared(true);
 classic.setOvernight(true);
 assert.deepEqual(read("planner.plan"), [rank]);
@@ -327,6 +328,7 @@ v2.setLists({ blacklist: ["ore"] });
 v2.setMergeShared(false);
 assert.deepEqual(read("planner.plan"), [rank, goals[2]]);
 assert.deepEqual(read("classic.lists").whitelist, ["ore"]);
+assert.deepEqual(read("classic.lists").sellByDefault, ["salmon"]);
 assert.equal(storage.get("classic.mergeShared"), "1");
 assert.deepEqual(read("classic.plan"), grouped);
 
@@ -341,11 +343,13 @@ await classic.computePlan("save");
 const draft = classic.captureStablePlan();
 assert.deepEqual(JSON.parse(JSON.stringify(draft)).goals, grouped);
 assert.deepEqual(draft.whitelist, ["ore"]);
+assert.deepEqual(draft.sellByDefault, ["salmon"]);
 assert.ok(draft.overnight && draft.mergeShared);
 for (const key of ["status", "result", "computedFor", "computedVersion", "error"]) assert.ok(!(key in draft));
 classic.cancelPlan();
 assert.equal(calls[0][0], "/api/plan");
 assert.equal(calls[0][2].overnight, true);
+assert.deepEqual(calls[0][2].sellByDefault, ["salmon"]);
 assert.deepEqual(calls[0][2].goals.map(goal => goal.id), ["a", "b"]);
 assert.deepEqual(calls[1].slice(0, 2), ["/api/plan/classic-job", "DELETE"]);
 const { exportGoal } = await load("classic/exportGoal.ts");
@@ -355,6 +359,21 @@ stableTab.goals[0] = { ...stableTab.goals[0], groupLabel: "Smelting", overnight:
 const originalTargets = structuredClone(stableTab.goals);
 const betaWorkspace = { drafts: [] };
 const beforeExport = new Map(storage);
+const gpTab = { ...stableTab, goals: [{ ...goals[1], goldTarget: 500 }] };
+assert.match(exportGoal(gpTab, "Gold", draft, "Cautious", betaWorkspace).error, /Stable/);
+const { goldProgress } = await load("classic/plannerLogic.ts");
+const gpStep = {
+  gold: { start: 200, target: 500, countBank: false },
+  sales: [{ item: "salmon", price: 10, stock: 0, sold: 50, keep: 0 }],
+  children: [],
+};
+const gpLive = (wallet, fish) => ({ wallet, bank: () => fish, startBank: { salmon: 20 } });
+assert.deepEqual(goldProgress(gpStep, gpLive(200, 70)), { earned: 0, sellable: 500, total: 500 });
+assert.deepEqual(goldProgress(gpStep, gpLive(700, 20)), { earned: 500, sellable: 0, total: 500 });
+gpStep.gold.countBank = true;
+gpStep.sales[0].stock = 15;
+gpStep.sales[0].keep = 5;
+assert.deepEqual(goldProgress(gpStep, gpLive(200, 20)), { earned: 200, sellable: 150, total: 350 });
 const plansKey = "melvor-calc.worldPlans";
 const exported = exportGoal(stableTab, "Smelting", draft, "Cautious", betaWorkspace).saved;
 assert.deepEqual(stableTab.goals, originalTargets);

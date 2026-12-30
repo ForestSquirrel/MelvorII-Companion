@@ -206,6 +206,20 @@ planner’s badge. The switch leaves both job slots and the v2 tracker alone.
 Planner v2. Shift-click also opens the selected planner. Training and Guild
 task previews open in v2.
 
+### Stable Planner sales
+
+`/api/plan` accepts an optional `sellByDefault` array of item IDs. Each goal can
+override it with `sellOverrides[activity][itemId]` set to true or false. Use the
+activity key returned in each step's `sales`. Reset removes that activity's overrides.
+Sale quantities distinguish newly produced units (`sold`) from existing bank units
+(`stock`). The projected bank change deducts both after reserving supplies.
+
+An action goal can supply `goldTarget` in place of `count`. With `useBank` enabled,
+the target includes the wallet and eligible stock of the selected outputs. With it
+disabled, the goal earns the full amount from scratch. Root `gold` totals include
+direct GP, planned sales and shop costs. The baseline and tracking response carry
+the wallet in GP. Progress reflects wallet and inventory changes in the read-only save.
+
 ### Quest guide
 
 The Quests list keeps its inexpensive unlock check. **Show guide** fetches a route

@@ -19,6 +19,7 @@ export function qty(v: number): string {
 /** What the save says now, for progress bars drawn over a computed plan without recomputing it. */
 export interface LiveInfo {
   xp: Record<string, number>;
+  wallet?: number;
   bank: (itemId: string) => number;
   startBank: Record<string, number>;
   /** The save's current action name and skill name (header), e.g. "Ironsteel Bar" / "Smithing". */
@@ -62,11 +63,35 @@ export function trackNodes(steps: PlanStep[]): PlanTrackNode[] {
   return out;
 }
 
+/** Current sale value uses the actual bank, never cumulative finds. Selling moves value into the wallet. */
+export function goldProgress(step: PlanStep, live: LiveInfo) {
+  const gold = step.gold;
+  if (!gold?.target || live.wallet === undefined) return undefined;
+  const earned = gold.countBank ? live.wallet : live.wallet - gold.start;
+  const seen = new Set<string>();
+  let sellable = 0;
+  function collect(s: PlanStep) {
+    for (const sale of s.sales ?? []) {
+      if (sale.sold + sale.stock <= 0 || seen.has(sale.item)) continue;
+      seen.add(sale.item);
+      const protectedStock = Math.max(sale.keep, (live.startBank[sale.item] ?? 0) - sale.stock);
+      sellable += Math.max(0, live.bank(sale.item) - Math.ceil(protectedStock - 1e-8)) * sale.price;
+    }
+    s.children.forEach(collect);
+  }
+  collect(step);
+  return { earned, sellable, total: earned + sellable };
+}
+
 /**
  * Share done of a step (0–1) by what the save shows now. With tracking: the goal's share (a target's root step) or
  * the step's own; otherwise bank gained toward an item, else XP toward its levels.
  */
 export function stepFraction(step: PlanStep, goal: ClassicPlanGoal | undefined, live: LiveInfo): number | undefined {
+  if (step.gold?.target) {
+    const current = goldProgress(step, live);
+    return current && clamp01(current.total / step.gold.target);
+  }
   if (live.track) {
     if (goal && live.track.goals[goal.id] !== undefined) return live.track.goals[goal.id];
     const p = live.track.pathOf(step);
@@ -121,7 +146,8 @@ export function goalTitle(g: ClassicPlanGoal, skills: CalcSkill[], lookup: Looku
     case "level":
       return `${skill()} ${g.target ?? ""}`.trim();
     case "action":
-      return `${g.rowName ?? skill()} ×${formatNumber(g.count ?? 0)}`;
+      return g.goldTarget !== undefined ? `${g.rowName ?? skill()} · ${formatNumber(g.goldTarget)} GP`
+        : `${g.rowName ?? skill()} ×${formatNumber(g.count ?? 0)}`;
     case "item":
       return g.item ? `${lookup(g.item, "Item")?.name ?? idName(g.item)} ×${formatNumber(g.quantity ?? 0)}` : "Get an item";
     case "combat":
@@ -176,7 +202,7 @@ export function tabStats(t: PlanTab, steps: Map<string, PlanStep>, live: LiveInf
 
 export const GOAL_KINDS: [ClassicPlanGoal["kind"], string][] = [
   ["level", "Reach a skill level"],
-  ["action", "Do an action N times"],
+  ["action", "Do an action"],
   ["item", "Get an item"],
   ["combat", "Train combat skills"],
   ["kill", "Kill an enemy N times"],

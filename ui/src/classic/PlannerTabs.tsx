@@ -127,7 +127,7 @@ export function PlanOptions({
           <button type="button" className="planner-pop-item" data-help="classic.lists" onClick={() => (close(), onLists())}>
             Item lists
             <span className="planner-hint">
-              {plan.whitelist.length} free · {plan.blacklist.length} ignored
+              {plan.sellByDefault.length} sell · {plan.whitelist.length} free · {plan.blacklist.length} ignored
             </span>
           </button>
           <button type="button" className="planner-pop-item" data-help="classic.farming" onClick={() => (close(), onFarming())}>

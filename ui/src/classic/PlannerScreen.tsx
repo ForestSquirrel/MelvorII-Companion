@@ -43,11 +43,12 @@ import {
 } from "./planStore";
 import { formatHours, formatNumber } from "../lib/format";
 import { ProgressBar, Quantities } from "./PlannerCommon";
-import { goalTitle, LiveContext, n, pathIndex, planHours, stepFraction, stepIsNow, tabName, tabStats, trackNodes, type LiveInfo, type TabStats } from "./plannerLogic";
+import { goalTitle, LiveContext, n, pathIndex, planHours, qty, stepFraction, stepIsNow, tabName, tabStats, trackNodes, type LiveInfo, type TabStats } from "./plannerLogic";
 import { PlannerOverview } from "./PlannerOverview";
 import { indexTab, tabRoots } from "./plannerFlat";
 import { GoalSide, GoalSteps, PlanLedger, PlannerViewToggle, type OtherGoal } from "./PlannerSteps";
 import { usePlannerLayout, usePlannerView } from "./plannerLayout";
+import { GoldSummary, SalePicker } from "./PlannerSales";
 import { GoalTree } from "./PlannerTree";
 import { AddGoalMenu, GoalDot, GoalTabs, PlanOptions, Popover } from "./PlannerTabs";
 import { Select } from "../components/Select";
@@ -83,7 +84,7 @@ function useCalcRows(skill: string | undefined) {
 }
 
 /**
- * Planner: goals in tabs (each a level, an action N times, items, combat training, checklist lines — or a Mastery
+ * Planner: goals in tabs (each a level, an action count or GP target, items, combat training, checklist lines — or a Mastery
  * task's several targets), worked out on the host one after another (each starts from the levels and bank the previous
  * left). The Overview adds them all up; each goal's tab shows its steps, tree and materials. Goals come from here or
  * from "+ Plan" on other tabs (Mastery tasks, calculator rows, items, training spots).
@@ -113,8 +114,9 @@ export function PlannerScreen({
     result && progress.value
       ? {
           xp: progress.value.xp,
+          wallet: progress.value.wallet,
           bank: (id) => lookup(id, "Item")?.owned ?? 0,
-          startBank: result.startBank ?? {},
+          startBank: result.baseline?.bank ?? result.startBank ?? {},
           action: status.activeAction,
           skillName: status.activeSkill,
           track:
@@ -125,7 +127,7 @@ export function PlannerScreen({
       : undefined;
   const skills = useFetch(hostConnected ? () => api.calcSkills() : null, `skills|${version}`);
   const goals = activeGoals(plan.goals, plan.meta);
-  const key = planKey(goals, plan.alwaysBestLoadout, plan.whitelist, plan.blacklist, plan.overnight, plan.fightSupplies, plan.farming, plan.mergeShared, plan.loadout);
+  const key = planKey(goals, plan.alwaysBestLoadout, plan.whitelist, plan.blacklist, plan.overnight, plan.fightSupplies, plan.farming, plan.mergeShared, plan.loadout, plan.sellByDefault);
   const [confirmBest, setConfirmBest] = useState(false);
   const [listsOpen, setListsOpen] = useState(false);
   const [farmOpen, setFarmOpen] = useState(false);
@@ -287,6 +289,7 @@ function leftAfter(tabs: PlanTab[], steps: Map<string, PlanStep>, startBank: Rec
   const walk = (s: PlanStep) => {
     for (const q of s.produced) bank.set(q.item.id, (bank.get(q.item.id) ?? 0) + q.quantity);
     for (const q of s.consumed) bank.set(q.item.id, (bank.get(q.item.id) ?? 0) - q.quantity);
+    for (const sale of s.sales ?? []) bank.set(sale.item, (bank.get(sale.item) ?? 0) - sale.sold - sale.stock);
     s.children.forEach(walk);
   };
   for (const t of tabs) {
@@ -438,6 +441,7 @@ function GoalTabView({
       </div>}
       <TargetStrip tab={tab} steps={steps} skills={skills} live={live} done={done} />
       {done ? null : <GoalSettings tab={tab} />}
+      {roots.map(step => step.gold && <GoldSummary key={step.goalId} step={step} live={live} />)}
 
       {done ? null : view === "materials" ? (
         roots.length ? (
@@ -586,6 +590,8 @@ function TargetStrip({
                     <GoalEditor goal={g} skills={skills} />
                   </div>
                 </div>
+                {g.kind === "action" && step?.sales?.length ? <SalePicker step={step} preview /> : null}
+                {g.goldTarget && step?.gold ? <GoldSummary step={step} live={live} /> : null}
                 {g.label && g.kind !== "note" ? <div className="planner-goal-label">{g.label}</div> : null}
                 {g.kind === "combat" && (step?.combat ?? g.spot) ? <CombatSpotView spot={(step?.combat ?? g.spot)!} searched={!!step?.combat} /> : null}
                 <div className="planner-target-actions">
@@ -738,9 +744,23 @@ function GoalEditor({ goal, skills }: { goal: ClassicPlanGoal; skills: CalcSkill
           ) : goal.skill ? (
             <RowSelect skill={goal.skill} value={goal.rowId} onChange={(r) => set({ rowId: r.id, rowName: r.name, rows: undefined })} />
           ) : null}
-          <span>×</span>
-          <NumberInput value={goal.count} onChange={(count) => set({ count })} />
-          <CountBank goal={goal} set={set} title="Off: from scratch, every input made (your bank is ignored). On: inputs the bank holds are used first" />
+          <div className="segmented" data-help="classic.actionMode" role="group" aria-label="Stop after">
+            {[false, true].map(gp => (
+              <button type="button" key={String(gp)} aria-pressed={gp === (goal.goldTarget !== undefined)}
+                className={gp === (goal.goldTarget !== undefined) ? "segmented-btn segmented-btn--active" : "segmented-btn"}
+                onClick={() => set({ goldTarget: gp ? goal.goldTarget ?? 50000 : undefined })}>
+                {gp ? "Until I earn N GP" : "N times"}
+              </button>
+            ))}
+          </div>
+          {goal.goldTarget !== undefined ? (
+            <label className="classic-gp-input" data-help="classic.goldTarget">
+              <NumberInput key="gold" value={goal.goldTarget} width={90} onChange={goldTarget => set({ goldTarget })} /> GP
+            </label>
+          ) : <NumberInput key="actions" value={goal.count} onChange={(count) => set({ count })} />}
+          <CountBank goal={goal} set={set} title={goal.goldTarget !== undefined
+            ? "Count your GP balance, eligible bank stock and inputs. Turn off to earn the full amount from scratch."
+            : "Off: from scratch, every input made (your bank is ignored). On: inputs the bank holds are used first"} />
         </>
       );
     case "item":
@@ -1118,7 +1138,7 @@ function StepView({
                   ) : null}
                   {s.reason ? <div className="planner-stretch-why">{s.reason}</div> : null}
                 </td>
-                <td className="num">{n(s.actions)} actions</td>
+                <td className="num">{step.gold?.target ? qty(s.actions) : n(s.actions)} actions</td>
                 <td className="num">{n(s.xpPerHour)} XP/h</td>
                 <td className="num">{formatHours(s.hours)}</td>
               </tr>
@@ -1150,10 +1170,11 @@ function StepView({
           <Quantities list={step.currencies} />
         </div>
       ) : null}
-      {step.produced.length ? (
+      {step.sales?.length ? <SalePicker step={step} /> : null}
+      {step.produced.some(q => !step.sales?.some(s => s.item === q.item.id)) ? (
         <div className="planner-line">
           <span className="planner-line-k">Makes</span>
-          <Quantities list={step.produced} />
+          <Quantities list={step.produced.filter(q => !step.sales?.some(s => s.item === q.item.id))} />
         </div>
       ) : null}
       {step.missing.length ? (
@@ -1313,7 +1334,7 @@ function FarmingDialog({ onClose }: { onClose: () => void }) {
 }
 
 function ListsDialog({ onClose }: { onClose: () => void }) {
-  const { whitelist, blacklist } = usePlan();
+  const { whitelist, blacklist, sellByDefault } = usePlan();
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
@@ -1321,17 +1342,21 @@ function ListsDialog({ onClose }: { onClose: () => void }) {
   }, [onClose]);
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
-      <div className="modal planner-lists" role="dialog" aria-modal="true" aria-labelledby="planner-lists-title" onMouseDown={(e) => e.stopPropagation()}>
+      <div className="modal planner-lists classic-lists" role="dialog" aria-modal="true" aria-labelledby="planner-lists-title" onMouseDown={(e) => e.stopPropagation()}>
         <header className="modal-head">
           <h2 className="panel-title" id="planner-lists-title">
             Item lists
           </h2>
         </header>
         <div className="modal-body planner-lists-body">
+          <div data-help="classic.sellDefault">
+            <ItemList title="Sell by default" hint="Plan to sell surplus drops from any goal. Change individual activities in Tree."
+              ids={sellByDefault} onChange={ids => setLists({ sellByDefault: ids })} />
+          </div>
           <div data-help="classic.whitelist">
           <ItemList
             title="Whitelist — free"
-            hint="Always available, as many as needed: never made, bought or taken from your bank. Default: empty (Farming produce comes from your plots, alongside the plan)."
+            hint="Treat these items as unlimited. The planner leaves your bank stock untouched."
             ids={whitelist}
             onChange={(ids) => setLists({ whitelist: ids })}
           />
@@ -1339,7 +1364,7 @@ function ListsDialog({ onClose }: { onClose: () => void }) {
           <div data-help="classic.blacklist">
           <ItemList
             title="Blacklist — ignored"
-            hint="The planner acts as if these don't exist: actions that spend one, or make one as their main product, are never used. Default: the pickaxes that come from geodes."
+            hint="Skip actions that use these items or make them as their main product."
             ids={blacklist}
             onChange={(ids) => setLists({ blacklist: ids })}
           />

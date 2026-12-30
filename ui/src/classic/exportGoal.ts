@@ -16,6 +16,8 @@ export function exportGoal(tab: PlanTab, name: string, stable: Pick<PlanState, "
   for (const [i, target] of tab.goals.entries()) {
     const { options, ...fields } = target;
     // Each target becomes its own Beta goal. Strip Stable settings from the copy only.
+    if (fields.goldTarget !== undefined) return { error: "GP targets are available in the Stable Planner only." };
+    delete fields.sellOverrides;
     delete fields.group;
     delete fields.groupLabel;
     delete fields.overnight;

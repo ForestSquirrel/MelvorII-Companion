@@ -1792,6 +1792,30 @@ export interface PlanGoal {
 export interface ClassicPlanGoal extends Omit<PlanGoal, "kind"> {
   kind: "level" | "action" | "item" | "combat" | "kill" | "technique" | "note";
   overnight?: boolean;
+  goldTarget?: number;
+  sellOverrides?: Record<string, Record<string, boolean>>;
+}
+
+export interface PlanSale {
+  activity: string;
+  name: string;
+  item: string;
+  price: number;
+  made: number;
+  sold: number;
+  stock: number;
+  keep: number;
+  perHour: number;
+}
+
+export interface PlanGold {
+  start: number;
+  direct: number;
+  sales: number;
+  spent: number;
+  net: number;
+  target?: number;
+  countBank: boolean;
 }
 
 export interface PlanSegment {
@@ -1835,6 +1859,8 @@ export interface PlanSource {
 
 /** A goal worked out; children: the inputs an item goal got first. hours: its own; totalHours: with children. */
 export interface PlanStep {
+  sales?: PlanSale[];
+  gold?: PlanGold;
   goalId: string;
   title: string;
   hours: number;
@@ -1913,6 +1939,7 @@ export interface PlanResult {
 }
 
 export interface PlanBaseline {
+  wallet?: number;
   xp: Record<string, number>;
   bank: Record<string, number>;
 }
@@ -1930,6 +1957,7 @@ export interface PlanTrackNode {
 
 /** Live progress against the current save: share done (0–1) per step path and per goal id; the save's XP per skill. */
 export interface PlanTrack {
+  wallet?: number;
   nodes: Record<string, number>;
   goals: Record<string, number>;
   xp: Record<string, number>;
