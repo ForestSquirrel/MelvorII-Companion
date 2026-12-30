@@ -75,15 +75,23 @@ public sealed class PlayerState
         ToolbeltItems = toolbeltItems ?? ToolbeltItems,
         AssumedClaimed = claimed is null ? AssumedClaimed : claimed.ToHashSet(StringComparer.Ordinal),
         AssumedActiveStep = activeStep ?? AssumedActiveStep,
+        AssumedTask = activeStep is null ? AssumedTask : null,
         CanEquip = canEquip ?? CanEquip,
     };
+
+    private int? AssumedTask { get; init; }
+
+    internal PlayerState AtTask(string quest, int step, int task) =>
+        new(this) { AssumedClaimed = AssumedClaimed, AssumedActiveStep = (quest, step), AssumedTask = task };
 
     public bool QuestClaimed(string quest) =>
         AssumedClaimed.Contains(quest) || Quests.GetValueOrDefault(quest)?.State == QuestState.Claimed;
 
     private QuestStepState StepState(string quest, int step)
     {
-        if (QuestClaimed(quest)) return QuestStepState.Complete;
+        // A claimed quest can be opened as a reference guide for its original tasks.
+        if (QuestClaimed(quest) && !(AssumedTask.HasValue && AssumedActiveStep?.Quest == quest))
+            return QuestStepState.Complete;
         if (AssumedActiveStep is { } a && a.Quest == quest)
             return step < a.Step ? QuestStepState.Complete : step == a.Step ? QuestStepState.Active : QuestStepState.Inactive;
         return Quests.GetValueOrDefault(quest)?.Steps.GetValueOrDefault(step.ToString(System.Globalization.CultureInfo.InvariantCulture)) ?? QuestStepState.Inactive;
@@ -93,7 +101,8 @@ public sealed class PlayerState
     {
         var st = StepState(quest, step);
         if (st != QuestStepState.Active) return st;
-        if (AssumedActiveStep is { } a && a.Quest == quest && a.Step == step) return QuestStepState.Active;
+        if (AssumedActiveStep is { } a && a.Quest == quest && a.Step == step)
+            return AssumedTask is null || AssumedTask == task ? QuestStepState.Active : QuestStepState.Inactive;
         var tasks = Quests.GetValueOrDefault(quest)?.Tasks.GetValueOrDefault(step.ToString(System.Globalization.CultureInfo.InvariantCulture));
         return tasks?.GetValueOrDefault(task.ToString(System.Globalization.CultureInfo.InvariantCulture)) ?? QuestStepState.Active;
     }
@@ -144,22 +153,29 @@ public sealed class PlayerState
     public bool? AllMet(JsonElement requirements)
     {
         if (requirements.ValueKind != JsonValueKind.Array) return true;
-        // ConditionGroup: an IsOr condition joins an any-of group with the condition before it (A, B|, C| = A or B or C);
-        // groups are separate, and everything else must hold.
-        var items = requirements.EnumerateArray().Select(r => (Or: r.TryGetProperty("Data", out var d) && d.ValueKind == JsonValueKind.Object
-            && d.TryGetProperty("IsOr", out var o) && o.ValueKind == JsonValueKind.True, Met: Check(r))).ToList();
-        var and = new List<bool?>();
-        for (int i = 0; i < items.Count; i++)
+        bool unknown = false;
+        foreach (var group in ConditionGroups(requirements))
         {
-            if (i + 1 < items.Count && items[i + 1].Or)
-            {
-                var group = new List<bool?> { items[i].Met };
-                while (i + 1 < items.Count && items[i + 1].Or) group.Add(items[++i].Met);
-                and.Add(group.Any(x => x == true) ? true : group.Any(x => x is null) ? null : false);
-            }
-            else and.Add(items[i].Met);
+            var results = group.Select(Check).ToArray();
+            if (results.Contains(true)) continue;
+            if (!results.Contains(null)) return false;
+            unknown = true;
         }
-        return and.Any(x => x == false) ? false : and.Any(x => x is null) ? null : true;
+        return unknown ? null : true;
+    }
+
+    // IsOr joins the preceding condition. Every group must have a passing alternative.
+    internal static IEnumerable<List<JsonElement>> ConditionGroups(JsonElement requirements)
+    {
+        var group = new List<JsonElement>();
+        foreach (var r in requirements.EnumerateArray())
+        {
+            bool or = r.TryGetProperty("Data", out var d) && d.ValueKind == JsonValueKind.Object
+                && d.TryGetProperty("IsOr", out var o) && o.ValueKind == JsonValueKind.True;
+            if (!or && group.Count > 0) { yield return group; group = []; }
+            group.Add(r);
+        }
+        if (group.Count > 0) yield return group;
     }
 
     /// <summary>

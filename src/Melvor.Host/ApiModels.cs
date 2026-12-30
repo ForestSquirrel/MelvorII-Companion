@@ -242,7 +242,8 @@ public sealed record QuestStepDto(string Id, string Description, string State, I
 
 public sealed record QuestDto(
     string Id, string Name, string? Icon, string Category, string? Description, string State,
-    string? Requirement, IReadOnlyList<QuestPartDto> Requirements, bool Completable, string? Blocker, IReadOnlyList<QuestStepDto> Steps);
+    string? Requirement, IReadOnlyList<QuestPartDto> Requirements, bool Completable, string? Blocker, IReadOnlyList<QuestStepDto> Steps,
+    ObjectRefDto? BlockerTarget = null, int? BlockerStep = null);
 
 // ---------- Live & Stats ----------
 

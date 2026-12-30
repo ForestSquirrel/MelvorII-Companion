@@ -22,6 +22,30 @@ export interface WhatsNew {
   sections: WhatsNewSection[];
 }
 
+const v112: WhatsNew = {
+  version: "1.1.2",
+  title: "Quest guides",
+  sections: [
+    {
+      heading: "More detail in the Quests tab",
+      tone: "feature",
+      items: [
+        "Choose “Show guide” on any quest to see the skill levels you need and what to do step by step, including what to equip on your toolbelt.",
+        "Follow the list or graph to see how to get each item and which earlier quests you need to complete. Hide the task list for more room.",
+        "Select an item in the guide to compare all its available sources.",
+        "Select a blocker in the Quests tab to jump straight to the requirement you need to meet.",
+      ],
+    },
+    {
+      heading: "Simulator fix",
+      tone: "hotfix",
+      items: [
+        "The Thieving and Hunting setup panels now fit without horizontal scrolling, even with long target names.",
+      ],
+    },
+  ],
+};
+
 const v111: WhatsNew = {
   version: "1.1.1",
   title: "A note on the new Planner",
@@ -111,7 +135,7 @@ const v100: WhatsNew = {
   ],
 };
 
-export const RELEASE_NOTES = [v111, v110, v100] as const;
+export const RELEASE_NOTES = [v112, v111, v110, v100] as const;
 const latest = RELEASE_NOTES[0];
 const SEEN_KEY = "melvor-calc.whatsNewHidden";
 

@@ -1074,7 +1074,34 @@ export interface Quest {
   completable: boolean;
   /** What stops it (the first step/task/level in the way), when not completable. */
   blocker?: string;
+  blockerTarget?: ObjectRef;
+  blockerStep?: number;
   steps: QuestStep[];
+}
+
+export interface GuideQuest {
+  id: string;
+  name: string;
+  tasks: GuideTask[];
+}
+
+export interface GuideTask {
+  key: string;
+  step: number;
+  task: number;
+  goals: GuideNode[];
+}
+
+export interface GuideNode {
+  label: string;
+  status: "met" | "needed" | "planned" | "action" | "unknown" | "choice";
+  children: GuideNode[];
+  type?: string;
+  id?: string;
+  icon?: IconPath;
+  from?: string;
+  target?: number;
+  current?: number;
 }
 
 export interface SkillCalc<T> {

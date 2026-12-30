@@ -179,6 +179,8 @@ public static class ToolHost
         api.MapGet("/equipment", () => equipment.State());
         api.MapGet("/calc", () => calc.List());
         api.MapGet("/quests", () => quests.List());
+        api.MapGet("/quests/{id}/guide", (string id) =>
+            quests.Guide(GameData.Qualify("MelvorBase", id)) is { } guide ? Results.Ok(guide) : Results.NotFound());
         api.MapGet("/live", () => live.Get());
         api.MapGet("/money", (CancellationToken cancel) => planner.Money.Get(cancel));
         api.MapGet("/food", () => food.Get());
