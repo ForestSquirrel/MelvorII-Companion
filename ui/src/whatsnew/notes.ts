@@ -24,8 +24,26 @@ export interface WhatsNew {
 
 const v112: WhatsNew = {
   version: "1.1.2",
-  title: "Quest guides",
+  title: "GP goals and quest guides",
   sections: [
+    {
+      heading: "GP goals in the Stable Planner",
+      tone: "feature",
+      items: [
+        "Choose “Do an action” and switch to “Until I earn N GP”. The estimate includes GP drops and planned sales, minus shop costs.",
+        "Turn “Count bank” on to reach a total balance, or off to earn the full amount from scratch.",
+        "Set “Sell by default” in Item lists, then adjust what to sell for each activity in Tree view. The Planner keeps supplies you’ll need later.",
+        "“Ready to sell” means your loot can cover the remaining GP. Sell it yourself in the game.",
+      ],
+    },
+    {
+      heading: "Quicker setup",
+      items: [
+        "New goals and targets in Stable open for editing right away. The controls stay in place while the plan updates.",
+        "Search by name or browse icons to choose skills, actions and items. Both planners show your bank counts in the item picker.",
+        "In Stable’s Item lists, filter by name, source or bank stock and add or remove all matching items at once.",
+      ],
+    },
     {
       heading: "More detail in the Quests tab",
       tone: "feature",
