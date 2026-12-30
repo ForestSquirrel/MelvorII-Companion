@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-import { createContext, useContext, useLayoutEffect, useRef, useState } from "react";
+import { createContext, useContext, useLayoutEffect, useState } from "react";
 import type { MouseEvent } from "react";
-import { Background, Controls, MarkerType, Position, ReactFlow } from "@xyflow/react";
+import { Background, Controls, MarkerType, Position, ReactFlow, useReactFlow, useStore } from "@xyflow/react";
 import type { Edge, Node } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { api } from "../api/client";
@@ -61,7 +61,7 @@ function Branches({ nodes, pick }: { nodes: GuideNode[]; pick: PickTask }) {
 function Graph({ task, pick }: { task: GuideTask; pick: PickTask }) {
   const nodes: Node[] = [];
   const edges: Edge[] = [];
-  const canvas = useRef<HTMLDivElement>(null);
+  const [autoFit, setAutoFit] = useState(true);
   let row = 0;
   function place(node: GuideNode, id: string, depth: number): number {
     const method = node.type === "Item" && node.children.length === 1 && node.children[0].type === "Item"
@@ -88,29 +88,37 @@ function Graph({ task, pick }: { task: GuideTask; pick: PickTask }) {
     return y;
   }
   task.goals.forEach((goal, i) => place(goal, String(i), 0));
-  return <div className="tree-canvas" data-help="quests.graph" ref={canvas}>
-    <ReactFlow nodes={nodes} edges={edges} onInit={flow => {
-      const area = canvas.current;
-      if (!area || !nodes.length) return;
-      const start = nodes.reduce((a, b) => b.position.x < a.position.x ? b : a).position;
-      const width = 214 - start.x;
-      const height = row * 106;
-      const available = area.clientWidth - 68; // Leave room for zoom controls on the left.
-      const zoom = Math.max(0.72, Math.min(1, available / width, (area.clientHeight - 20) / height));
-      const top = (area.clientHeight - height * zoom) / 2;
-      void flow.setViewport({
-        x: 52 + Math.max(0, (available - width * zoom) / 2) - start.x * zoom,
-        y: width * zoom > available && top < 10
-          ? Math.min(10, area.clientHeight / 2 - (start.y + 48) * zoom)
-          : Math.max(10, top),
-        zoom,
-      });
-    }}
-      minZoom={0.1} nodesDraggable={false} nodesConnectable={false} elementsSelectable={false} edgesFocusable={false}>
+  const start = nodes.reduce((a, b) => b.position.x < a.position.x ? b : a).position;
+  const stopAutoFit = () => setAutoFit(false);
+  return <div className="tree-canvas" data-help="quests.graph">
+    <ReactFlow nodes={nodes} edges={edges} minZoom={0.1} nodesDraggable={false} nodesConnectable={false}
+      elementsSelectable={false} edgesFocusable={false} onMove={event => { if (event) stopAutoFit(); }}>
+      {autoFit && <GuideViewport left={start.x} firstY={start.y} height={row * 106} />}
       <Background color="var(--border-strong)" gap={22} />
-      <Controls showInteractive={false} />
+      <Controls showInteractive={false} onZoomIn={stopAutoFit} onZoomOut={stopAutoFit} onFitView={stopAutoFit} />
     </ReactFlow>
   </div>;
+}
+
+// Follow the changing canvas size during sidebar transitions until the user pans or zooms.
+function GuideViewport({ left, firstY, height }: { left: number; firstY: number; height: number }) {
+  const { setViewport, viewportInitialized } = useReactFlow();
+  const canvasWidth = useStore(s => s.width);
+  const canvasHeight = useStore(s => s.height);
+  useLayoutEffect(() => {
+    if (!viewportInitialized || !canvasWidth || !canvasHeight) return;
+    const available = canvasWidth - 68; // Leave room for zoom controls on the left.
+    const width = 214 - left;
+    const zoom = Math.max(0.72, Math.min(1, available / width, (canvasHeight - 20) / height));
+    const spare = canvasHeight - height * zoom;
+    const firstTop = canvasHeight / 2 - (firstY + 48) * zoom;
+    void setViewport({
+      x: 52 + Math.max(0, (available - width * zoom) / 2) - left * zoom,
+      y: spare >= 20 ? spare / 2 : Math.max(spare - 10, Math.min(10, firstTop)),
+      zoom,
+    });
+  }, [canvasWidth, canvasHeight, left, firstY, height, setViewport, viewportInitialized]);
+  return null;
 }
 
 function levelsFor(chain: GuideQuest[]) {
@@ -179,7 +187,7 @@ export function QuestGuide({ quest, quests, focusStep, onBack }: { quest: Quest;
       </button>)}
     </div>}
     {task && active ? <div className="guide-body">
-      <nav id="guide-tasks" className="guide-tasks" aria-label="Quest tasks" hidden={!tasksOpen}>
+      <nav id="guide-tasks" className="guide-tasks" aria-label="Quest tasks" inert={!tasksOpen}>
         {chain.map(q => <section key={q.id}>
           <h2>{q.name}</h2>
           {q.tasks.map(t => <button type="button" id={"guide-" + t.key} key={t.key} data-help="quests.task"
@@ -194,7 +202,7 @@ export function QuestGuide({ quest, quests, focusStep, onBack }: { quest: Quest;
           <button type="button" className="btn btn--ghost guide-toggle" data-help="quests.toggleTasks"
             aria-controls="guide-tasks" aria-expanded={tasksOpen}
             aria-label={tasksOpen ? "Hide tasks" : "Show tasks"} onClick={() => setTasksOpen(!tasksOpen)}>
-            <span aria-hidden="true">{tasksOpen ? "«" : "»"}</span>{!tasksOpen && "Tasks"}
+            <span aria-hidden="true">{tasksOpen ? "«" : "»"}</span>Tasks
           </button>
           <div>
             <h2>{active.q.name}{task.step > 0 && ` · Step ${task.step}, task ${task.task}`}</h2>
@@ -205,7 +213,7 @@ export function QuestGuide({ quest, quests, focusStep, onBack }: { quest: Quest;
         </div>
         <ShowSources.Provider value={setSources}>
           {task.goals.length === 0 ? <p className="empty-inline">Continue this step in the game.</p>
-            : graph ? <Graph key={`${task.key}-${tasksOpen}`} task={task} pick={pick} />
+            : graph ? <Graph key={task.key} task={task} pick={pick} />
             : <div className="guide-list" key={task.key}><Branches nodes={task.goals} pick={pick} /></div>}
         </ShowSources.Provider>
         <div className="guide-note">{quest.state === "Claimed" ? "Original tasks for reference." : "Base quantities for unfinished tasks."} Select an item to see all sources.</div>
