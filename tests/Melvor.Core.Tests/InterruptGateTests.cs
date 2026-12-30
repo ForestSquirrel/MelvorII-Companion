@@ -102,6 +102,42 @@ public class InterruptGateTests(ITestOutputHelper output)
         Assert.Null(OtherMiningProduct(before, after, "MelvorBase:Coal"));
     }
 
+    // Trees and bushes share one clock. Only a different primary product credited
+    // to Woodcutting proves a switch, even when the player has spent the drops.
+    private static string? OtherWoodcuttingProduct(WorldSnapshot before, WorldSnapshot after, string row)
+    {
+        static string Product(GameObject tree) => tree.Json.GetProperty("Product").GetProperty("Item").GetString()!;
+        var start = TestEnv.Data.Get("WoodcuttingRecipe", row)!;
+        var possible = new HashSet<string>(StringComparer.Ordinal) { Product(start) };
+        foreach (string list in new[] { "RandomProductsPerCut", "RandomProductsPerHit" })
+            foreach (var drop in start.Json.GetProperty(list).EnumerateArray())
+                possible.Add(drop.GetProperty("Item").GetString()!);
+        foreach (string item in TestEnv.Data.OfType("WoodcuttingRecipe").Select(Product).Except(possible, StringComparer.Ordinal))
+        {
+            string key = Woodcutting.Entity + "ItemGained" + WorldSnapshot.StatisticKeySeparator + item;
+            if (after.Statistics.GetValueOrDefault(key) > before.Statistics.GetValueOrDefault(key)) return item;
+        }
+        return null;
+    }
+
+    [GameDataFact]
+    public void Woodcutting_gaps_require_evidence_of_a_switch_from_the_skill_itself()
+    {
+        const string gained = "MelvorBase:WoodcuttingItemGained|MelvorBase:";
+        const string tree = "MelvorBase:MagicTree";
+        var before = new WorldSnapshot { Statistics = WorldSnapshot.Empty<double>().Add(gained + "Flax", 40) };
+        var after = before with
+        {
+            Bank = before.Bank.Add("MelvorBase:Flax", new Flow(20)),
+            Statistics = before.Statistics.Add(gained + "MagicLog", 100).Add(gained + "EagleNest", 1)
+                .Add(gained + "MagicTreeSeed", 1).Add("MelvorBase:FarmingItemGained|MelvorBase:Flax", 20),
+        };
+        Assert.Null(OtherWoodcuttingProduct(before, after, tree));
+        after = after with { Bank = before.Bank, Statistics = after.Statistics.SetItem(gained + "Flax", 41) };
+        Assert.Equal("MelvorBase:Flax", OtherWoodcuttingProduct(before, after, tree));
+        Assert.Equal("MelvorBase:MagicLog", OtherWoodcuttingProduct(before, after, "MelvorBase:FlaxBush"));
+    }
+
     [SaveFact]
     public void Offline_gaps_match_what_the_game_applied_on_load()
     {
@@ -116,9 +152,15 @@ public class InterruptGateTests(ITestOutputHelper output)
             var spent = SaveClock.Spent(a.World, b.World, e);
             // ProgressCheck holds the opening action for the whole skill clock.
             if (spent.Total < 1 || spent.Offline < 0.9 * spent.Total) continue;
-            if (e == Mining.Entity && OtherMiningProduct(a.World, b.World, row) is { } other)
+            string? other = e switch
             {
-                output.WriteLine($"{file}: mixed Mining gap ({spent.Total:F2} h), started on {row} and also mined {other}. No per-rock clock.");
+                Mining.Entity => OtherMiningProduct(a.World, b.World, row),
+                Woodcutting.Entity => OtherWoodcuttingProduct(a.World, b.World, row),
+                _ => null,
+            };
+            if (other != null)
+            {
+                output.WriteLine($"{file}: mixed {key} gap ({spent.Total:F2} h), started on {row} and also gained {other}. No per-action clock.");
                 continue;
             }
             var c = ProgressCheck.Of(a.World, b.World, env.Rates, key, row, a.Variant, lanes: env.Lanes)!;
