@@ -129,6 +129,7 @@
   "quests.guide": {"screen": "quests", "tip": "See the remaining tasks in order, including earlier quests, levels, equipment and materials.", "more": "The guide shows one route with base recipe amounts and bank stock. A partly finished task shows its full objective. Random drops may take several tries. Check an item for alternative sources."},
   "quests.back": {"screen": "quests", "tip": "Return to the quest list."},
   "quests.task": {"screen": "quests", "tip": "Select a task to see its requirements. The numbers show the step and task in that quest."},
+  "quests.toggleTasks": {"screen": "quests", "hover": "Hide or show the task list", "tip": "Hide the task list for more room. Show it again to return to the selected task."},
   "quests.level": {"screen": "quests", "tip": "Jump to the task that needs this level. Each skill shows its highest requirement on the displayed route."},
   "quests.source": {"screen": "quests", "tip": "Select an item to compare sources here. Ctrl/Cmd+click opens item details. Enemies and areas open directly."},
   "quests.earlier": {"screen": "quests", "tip": "Go to the earlier task that supplies this item."},

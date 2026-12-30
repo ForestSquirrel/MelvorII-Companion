@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import { createContext, useContext, useRef, useState } from "react";
+import { createContext, useContext, useLayoutEffect, useRef, useState } from "react";
 import type { MouseEvent } from "react";
 import { Background, Controls, MarkerType, Position, ReactFlow } from "@xyflow/react";
 import type { Edge, Node } from "@xyflow/react";
@@ -145,7 +145,8 @@ function rewardNotes(quests: Quest[], currentId: string) {
 export function QuestGuide({ quest, quests, focusStep, onBack }: { quest: Quest; quests: Quest[]; focusStep?: number; onBack: () => void }) {
   const { version } = useGameData();
   const guide = useFetch(() => api.questGuide(quest.id), `${quest.id}@${version}`);
-  const [selected, setSelected] = useState<string>();
+  const [selected, pick] = useState<string>();
+  const [tasksOpen, setTasksOpen] = useState(true);
   const [graph, setGraph] = useState(false);
   const [sources, setSources] = useState<string>();
   const chain = guide.value ?? [];
@@ -156,10 +157,10 @@ export function QuestGuide({ quest, quests, focusStep, onBack }: { quest: Quest;
   const task = active?.task;
   const detail = quests.find(q => q.id === active?.q.id);
   const levels = levelsFor(chain);
-  const pick = (key: string) => {
-    setSelected(key);
-    document.getElementById("guide-" + key)?.scrollIntoView({ block: "nearest" });
-  };
+  const taskKey = task?.key;
+  useLayoutEffect(() => {
+    if (tasksOpen && taskKey) document.getElementById("guide-" + taskKey)?.scrollIntoView({ block: "nearest" });
+  }, [tasksOpen, taskKey]);
   return <div className="screen quest-guide">
     <header className="screen-header">
       <div>
@@ -178,7 +179,7 @@ export function QuestGuide({ quest, quests, focusStep, onBack }: { quest: Quest;
       </button>)}
     </div>}
     {task && active ? <div className="guide-body">
-      <nav className="guide-tasks" aria-label="Quest tasks">
+      <nav id="guide-tasks" className="guide-tasks" aria-label="Quest tasks" hidden={!tasksOpen}>
         {chain.map(q => <section key={q.id}>
           <h2>{q.name}</h2>
           {q.tasks.map(t => <button type="button" id={"guide-" + t.key} key={t.key} data-help="quests.task"
@@ -190,6 +191,11 @@ export function QuestGuide({ quest, quests, focusStep, onBack }: { quest: Quest;
       </nav>
       <section className="guide-detail">
         <div className="guide-heading">
+          <button type="button" className="btn btn--ghost guide-toggle" data-help="quests.toggleTasks"
+            aria-controls="guide-tasks" aria-expanded={tasksOpen}
+            aria-label={tasksOpen ? "Hide tasks" : "Show tasks"} onClick={() => setTasksOpen(!tasksOpen)}>
+            <span aria-hidden="true">{tasksOpen ? "«" : "»"}</span>{!tasksOpen && "Tasks"}
+          </button>
           <div>
             <h2>{active.q.name}{task.step > 0 && ` · Step ${task.step}, task ${task.task}`}</h2>
             <p className="screen-subtitle">{detail?.steps[task.step - 1]?.description}</p>
@@ -199,7 +205,7 @@ export function QuestGuide({ quest, quests, focusStep, onBack }: { quest: Quest;
         </div>
         <ShowSources.Provider value={setSources}>
           {task.goals.length === 0 ? <p className="empty-inline">Continue this step in the game.</p>
-            : graph ? <Graph key={task.key} task={task} pick={pick} />
+            : graph ? <Graph key={`${task.key}-${tasksOpen}`} task={task} pick={pick} />
             : <div className="guide-list" key={task.key}><Branches nodes={task.goals} pick={pick} /></div>}
         </ShowSources.Provider>
         <div className="guide-note">{quest.state === "Claimed" ? "Original tasks for reference." : "Base quantities for unfinished tasks."} Select an item to see all sources.</div>
