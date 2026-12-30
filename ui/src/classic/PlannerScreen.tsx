@@ -3,7 +3,8 @@ import "./classic.css";
 import { FloatingPortal, autoUpdate, flip, offset, shift, size, useFloating } from "@floating-ui/react";
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
-import type { CalcRow, CalcSkill, ItemSummary, ClassicPlanGoal, PlanResult, PlanSource, PlanStep, PlanTrack, TrainSpot } from "../api/types";
+import { actionIcon } from "../api/icons";
+import type { CalcRow, CalcSkill, ClassicPlanGoal, PlanResult, PlanSource, PlanStep, PlanTrack, TrainSpot } from "../api/types";
 import { CandidateGear } from "../components/combat/CandidateGear";
 import { IconPicker, itemChoice } from "../components/IconPicker";
 import { enemyPickerOptions } from "../components/combat/enemyOptions";
@@ -50,6 +51,8 @@ import { ListsDialog } from "./ListsDialog";
 import { GoldSummary, SalePicker } from "./PlannerSales";
 import { GoalTree } from "./PlannerTree";
 import { AddGoalMenu, GoalDot, GoalTabs, PlanOptions, Popover } from "./PlannerTabs";
+import { ActionPicker, SkillPicker } from "../screens/PlannerPickers";
+import { GoalItemPicker } from "../components/PlannerItemPicker";
 import { Select } from "../components/Select";
 
 const COMBAT_SKILLS: [string, string][] = [
@@ -536,12 +539,19 @@ function TargetStrip({
   return (
     <div className="planner-targets" data-help="classic.targets">
       {tab.goals.map((g, gi) => {
-        const step = steps.get(g.id);
+        const previous = steps.get(g.id);
+        // A new activity must not offer the previous activity's sale controls while its rows load.
+        const step = g.kind === "action" && previous && (previous.skill !== g.skill ||
+          (g.rowId && previous.rowId !== g.rowId)) ? undefined : previous;
         const fraction = step && live ? stepFraction(step, g, live) : undefined;
         const now = !!step && !!live && stepIsNow(step, live, g.spot);
         const item = g.kind === "item" && g.item ? lookup(g.item, "Item") : undefined;
         const have = item ? (live?.bank(item.id) ?? item.owned ?? 0) : undefined;
-        const level = g.kind === "level" ? skills.find((s) => s.key === g.skill)?.level : undefined;
+        const skill = skills.find(s => s.key === g.skill);
+        const level = g.kind === "level" ? skill?.level : undefined;
+        const rowIcon = step?.segments[0]?.row.icon;
+        const icon = g.kind === "action" ? actionIcon(rowIcon, step?.produced ?? []) ?? skill?.icon
+          : item?.icon ?? rowIcon ?? step?.combat?.enemy.icon ?? step?.enemy?.icon;
         const sub =
           g.kind === "note"
             ? "checklist"
@@ -565,7 +575,7 @@ function TargetStrip({
             label={
               <>
                 <span className="planner-step-icon" aria-hidden="true">
-                  <ItemIcon icon={item?.icon ?? step?.segments[0]?.row.icon ?? step?.combat?.enemy.icon ?? step?.enemy?.icon} name={goalTitle(g, skills, lookup)} size={22} />
+                  <ItemIcon icon={icon} name={goalTitle(g, skills, lookup)} size={22} />
                 </span>
                 <span className="planner-target-text">
                   <span className="planner-target-title">{goalTitle(g, skills, lookup)}</span>
@@ -640,19 +650,6 @@ const KIND_LABEL: Record<ClassicPlanGoal["kind"], string> = {
   note: "Checklist",
 };
 
-function SkillSelect({ skills, value, onChange }: { skills: CalcSkill[]; value?: string; onChange: (key: string) => void }) {
-  return (
-    <Select value={value ?? ""} onChange={(v) => onChange(v)}>
-      {value ? null : <option value="">Skill…</option>}
-      {skills.map((s) => (
-        <option key={s.key} value={s.key}>
-          {s.name} ({s.level})
-        </option>
-      ))}
-    </Select>
-  );
-}
-
 /** Delay before a typed number applies (each change re-plans, so not on every keystroke). */
 const NUMBER_APPLY_MS = 700;
 
@@ -721,7 +718,9 @@ function GoalEditor({ goal, skills }: { goal: ClassicPlanGoal; skills: CalcSkill
     case "level":
       return (
         <>
-          <SkillSelect skills={skills} value={goal.skill} onChange={(skill) => set({ skill, rows: [] })} />
+          <div className="planner-skill-field" data-help="classic.skill">
+            <SkillPicker skills={skills} value={goal.skill} onChange={(skill) => set({ skill, rows: [] })} />
+          </div>
           <span>to level</span>
           <NumberInput value={goal.target} max={120} onChange={(target) => set({ target })} width={52} />
           <Select value={goal.method ?? "fastest"} data-help="classic.method" onChange={(v) => set({ method: v as ClassicPlanGoal["method"] })}>
@@ -729,45 +728,51 @@ function GoalEditor({ goal, skills }: { goal: ClassicPlanGoal; skills: CalcSkill
             <option value="fastest">fastest XP/h (inputs free)</option>
             <option value="chosen">with chosen actions</option>
           </Select>
-          {goal.method === "chosen" && goal.skill ? <RowPicker skill={goal.skill} selected={goal.rows ?? []} onChange={(rows) => set({ rows })} /> : null}
+          {goal.method === "chosen" && goal.skill ? <RowPicker key={goal.skill} skill={goal.skill} selected={goal.rows ?? []} onChange={(rows) => set({ rows })} /> : null}
           <CountBank goal={goal} set={set} title="Off: from scratch, every input made (your bank is ignored). On: inputs the bank holds are used first and cost nothing when actions are compared" />
         </>
       );
     case "action":
       return (
         <>
-          <SkillSelect skills={skills} value={goal.skill} onChange={(skill) => set({ skill, rowId: undefined, rowName: undefined, rows: undefined })} />
+          <div className="planner-skill-field" data-help="classic.skill">
+            <SkillPicker skills={skills} value={goal.skill} onChange={(skill) => set({ skill, rowId: undefined, rowName: undefined, rows: undefined })} />
+          </div>
           {goal.skill && !goal.rowId && goal.rows?.length ? (
             <>
               <span>any of</span>
-              <RowPicker skill={goal.skill} selected={goal.rows} onChange={(rows) => set({ rows })} />
+              <RowPicker key={goal.skill} skill={goal.skill} selected={goal.rows} onChange={(rows) => set({ rows })} />
             </>
           ) : goal.skill ? (
-            <RowSelect skill={goal.skill} value={goal.rowId} onChange={(r) => set({ rowId: r.id, rowName: r.name, rows: undefined })} />
+            <RowSelect key={goal.skill} skill={goal.skill} value={goal.rowId} name={goal.rowName} onChange={(r) => set({ rowId: r.id, rowName: r.name, rows: undefined })} />
           ) : null}
-          <div className="segmented" data-help="classic.actionMode" role="group" aria-label="Stop after">
-            {[false, true].map(gp => (
-              <button type="button" key={String(gp)} aria-pressed={gp === (goal.goldTarget !== undefined)}
-                className={gp === (goal.goldTarget !== undefined) ? "segmented-btn segmented-btn--active" : "segmented-btn"}
-                onClick={() => set({ goldTarget: gp ? goal.goldTarget ?? 50000 : undefined })}>
-                {gp ? "Until I earn N GP" : "N times"}
-              </button>
-            ))}
+          <div className="classic-action-target">
+            <div className="segmented" data-help="classic.actionMode" role="group" aria-label="Stop after">
+              {[false, true].map(gp => (
+                <button type="button" key={String(gp)} aria-pressed={gp === (goal.goldTarget !== undefined)}
+                  className={gp === (goal.goldTarget !== undefined) ? "segmented-btn segmented-btn--active" : "segmented-btn"}
+                  onClick={() => set({ goldTarget: gp ? goal.goldTarget ?? 50000 : undefined })}>
+                  {gp ? "Until I earn N GP" : "N times"}
+                </button>
+              ))}
+            </div>
+            {goal.goldTarget !== undefined ? (
+              <label className="classic-gp-input" data-help="classic.goldTarget">
+                <NumberInput key="gold" value={goal.goldTarget} width={90} onChange={goldTarget => set({ goldTarget })} /> GP
+              </label>
+            ) : <NumberInput key="actions" value={goal.count} onChange={(count) => set({ count })} />}
+            <CountBank goal={goal} set={set} title={goal.goldTarget !== undefined
+              ? "Count your GP balance, eligible bank stock and inputs. Turn off to earn the full amount from scratch."
+              : "Off: from scratch, every input made (your bank is ignored). On: inputs the bank holds are used first"} />
           </div>
-          {goal.goldTarget !== undefined ? (
-            <label className="classic-gp-input" data-help="classic.goldTarget">
-              <NumberInput key="gold" value={goal.goldTarget} width={90} onChange={goldTarget => set({ goldTarget })} /> GP
-            </label>
-          ) : <NumberInput key="actions" value={goal.count} onChange={(count) => set({ count })} />}
-          <CountBank goal={goal} set={set} title={goal.goldTarget !== undefined
-            ? "Count your GP balance, eligible bank stock and inputs. Turn off to earn the full amount from scratch."
-            : "Off: from scratch, every input made (your bank is ignored). On: inputs the bank holds are used first"} />
         </>
       );
     case "item":
       return (
         <>
-          <ItemPicker value={goal.item} onChange={(item) => set({ item })} />
+          <div className="planner-item-field" data-help="classic.item">
+            <GoalItemPicker value={goal.item} onChange={item => set({ item })} />
+          </div>
           <span>×</span>
           <NumberInput value={goal.quantity} onChange={(quantity) => set({ quantity })} />
           <CountBank goal={goal} set={set} title="Off: from scratch, the item and its inputs all made (your bank is ignored)" />
@@ -900,20 +905,14 @@ function TechniqueSelect({ value, onChange }: { value?: string; onChange: (id: s
   );
 }
 
-function RowSelect({ skill, value, onChange }: { skill: string; value?: string; onChange: (row: CalcRow) => void }) {
+function RowSelect({ skill, value, name, onChange }: {
+  skill: string; value?: string; name?: string; onChange: (row: CalcRow) => void;
+}) {
   const rows = useCalcRows(skill);
-  const list = rows.value ?? [];
-  return (
-    <Select value={value ?? ""} onChange={(v) => list.find((r) => r.id === v) && onChange(list.find((r) => r.id === v)!)}>
-      {value ? null : <option value="">{rows.loading ? "Loading…" : "Action…"}</option>}
-      {value && !list.some((r) => r.id === value) ? <option value={value}>{value}</option> : null}
-      {list.map((r) => (
-        <option key={r.id} value={r.id}>
-          {r.name} (lv {r.levelRequired}){r.unlocked ? "" : " — locked"}
-        </option>
-      ))}
-    </Select>
-  );
+  return <div className="planner-action-field" data-help="classic.action">
+    <ActionPicker rows={rows.value ?? []} loading={rows.loading} value={value} fallback={name ?? value} onPick={onChange} />
+    {rows.error && <span className="planner-error" role="alert">{rows.error}</span>}
+  </div>;
 }
 
 function RowPicker({ skill, selected, onChange }: { skill: string; selected: string[]; onChange: (rows: string[]) => void }) {
@@ -976,96 +975,6 @@ function RowPicker({ skill, selected, onChange }: { skill: string; selected: str
       ) : null}
     </span>
   );
-}
-
-function ItemPicker({ value, onChange }: { value?: string; onChange: (id: string) => void }) {
-  const { items, lookup } = useGameData();
-  const current = value ? lookup(value, "Item") : undefined;
-  const [q, setQ] = useState("");
-  const [open, setOpen] = useState(!value);
-  const matches = useMemo(() => rankItems(items, q), [items, q]);
-  // The results float above everything (a portal), so a popover or panel around the picker doesn't clip them.
-  const { refs, floatingStyles } = useFloating({
-    placement: "bottom-start",
-    strategy: "fixed",
-    whileElementsMounted: autoUpdate,
-    middleware: [
-      offset(4),
-      flip({ padding: 8 }),
-      shift({ padding: 8 }),
-      size({
-        padding: 8,
-        apply({ availableHeight, elements }) {
-          elements.floating.style.maxHeight = `${Math.max(160, Math.min(320, availableHeight))}px`;
-        },
-      }),
-    ],
-  });
-  if (!open && current)
-    return (
-      <button type="button" className="btn btn--small planner-item-current" title="Change the item" onClick={() => setOpen(true)}>
-        <ItemIcon icon={current.icon} name={current.name} size={16} />
-        {current.name}
-      </button>
-    );
-  return (
-    <span className="planner-itempicker">
-      <input
-        ref={refs.setReference}
-        autoFocus
-        placeholder="Item…"
-        value={q}
-        onChange={(e) => setQ(e.target.value)}
-        onBlur={() => window.setTimeout(() => current && setOpen(false), 150)}
-      />
-      {matches.list.length ? (
-        <FloatingPortal>
-          <div className="planner-itempicker-pop planner-itempicker-pop--floating" ref={refs.setFloating} style={floatingStyles} data-popover-keep>
-            {matches.list.map((i) => (
-              <button
-                key={i.id}
-                type="button"
-                className="planner-itempicker-row"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
-                  onChange(i.id);
-                  setQ("");
-                  setOpen(false);
-                }}
-              >
-                <ItemIcon icon={i.icon} name={i.name} size={16} />
-                {i.name}
-                {i.owned ? <span className="planner-hint">{formatNumber(i.owned)} owned</span> : null}
-              </button>
-            ))}
-            {matches.more > 0 ? <div className="planner-hint planner-itempicker-more">{matches.more} more — keep typing</div> : null}
-          </div>
-        </FloatingPortal>
-      ) : null}
-    </span>
-  );
-}
-
-const PICKER_MAX = 200;
-
-/**
- * Items whose name contains every word typed, best first: the whole name starts with the text, then a word starts with
- * it, then anywhere; then by name. At most PICKER_MAX shown (the rest counted).
- */
-function rankItems(items: ItemSummary[], q: string): { list: ItemSummary[]; more: number } {
-  const s = q.trim().toLowerCase();
-  if (!s) return { list: [], more: 0 };
-  const words = s.split(/\s+/);
-  const scored: { item: ItemSummary; rank: number }[] = [];
-  for (const i of items) {
-    if (i.type !== "Item") continue;
-    const name = i.name.toLowerCase();
-    if (!words.every((w) => name.includes(w))) continue;
-    const rank = name.startsWith(s) ? 0 : name.split(/[\s(-]+/).some((w) => w.startsWith(words[0])) ? 1 : 2;
-    scored.push({ item: i, rank });
-  }
-  scored.sort((a, b) => a.rank - b.rank || a.item.name.localeCompare(b.item.name));
-  return { list: scored.slice(0, PICKER_MAX).map((x) => x.item), more: Math.max(0, scored.length - PICKER_MAX) };
 }
 
 // ---- step results -----------------------------------------------------------------------------------------------

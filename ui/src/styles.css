@@ -7388,6 +7388,10 @@ button.guide-line { cursor: pointer; }
   min-width: 200px;
 }
 
+.planner-item-field, .next-production [data-help="next.product"] .icon-picker { width: min(260px, 100%); }
+.planner-item-field .icon-picker-button,
+.planner-goal-edit .icon-picker-button { min-height: 42px; }
+
 .planner-itempicker,
 .planner-rowpicker {
   position: relative;
@@ -7440,10 +7444,6 @@ button.guide-line { cursor: pointer; }
 .planner-itempicker-row:hover,
 .planner-rowpicker-row:hover {
   background: var(--accent-soft);
-}
-
-.planner-item-current {
-  gap: 6px;
 }
 
 .planner-step {

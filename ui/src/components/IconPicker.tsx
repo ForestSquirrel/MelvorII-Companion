@@ -48,8 +48,10 @@ interface IconPickerProps {
   changed?: boolean;
   disabled?: boolean;
   title?: string;
-  /** Show a search field even for short lists. */
-  searchable?: boolean;
+  /** Show a search field even for short lists, optionally supplying ranked results. */
+  searchable?: boolean | ((query: string) => IconOption[]);
+  /** Append rows as the list scrolls. Search still covers all options. */
+  pageSize?: number;
   /**
    * The list floats above everything (a portal) instead of under the button in place: for pickers inside a scrolling
    * panel or popup, which would clip it. Marked data-popover-keep, so a planner popover around it stays open.
@@ -81,10 +83,12 @@ export function IconPicker({
   disabled,
   title,
   searchable,
+  pageSize,
   portal = false,
 }: IconPickerProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [limit, setLimit] = useState(pageSize);
   const [place, setPlace] = useState<Placement>({ up: false, listMax: 320 });
   const ref = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -173,16 +177,17 @@ export function IconPicker({
     return () => window.removeEventListener("resize", fit);
   }, [open, portal]);
 
-  const showSearch = searchable || options.length > 10;
+  const showSearch = !!searchable || options.length > 10;
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q || !open || !showSearch) return options;
+    if (typeof searchable === "function") return searchable(q);
     const terms = q.split(/\s+/);
     return options.filter(o => {
       const text = [o.name, o.group].join(" ").toLowerCase();
       return terms.every(term => text.includes(term));
     });
-  }, [options, query, open, showSearch]);
+  }, [options, query, open, showSearch, searchable]);
 
   const pick = (id: string | undefined) => {
     ref.current?.querySelector("button")?.focus({ preventScroll: true });
@@ -215,6 +220,7 @@ export function IconPicker({
         onClick={() => {
           if (!open) {
             setQuery("");
+            setLimit(pageSize);
             window.dispatchEvent(
               new CustomEvent(OPEN_EVENT, { detail: ref.current }),
             );
@@ -278,7 +284,11 @@ export function IconPicker({
                 placeholder="Search…"
                 aria-label={label ? "Search " + label : "Search"}
                 value={query}
-                onChange={(e) => setQuery(e.target.value)}
+                onChange={(e) => {
+                  listRef.current?.scrollTo(0, 0);
+                  setLimit(pageSize);
+                  setQuery(e.target.value);
+                }}
                 onKeyDown={e => {
                   if (e.nativeEvent.isComposing || !shown.length) return;
                   if (e.key === "Enter") {
@@ -295,6 +305,11 @@ export function IconPicker({
               ref={listRef}
               className="icon-picker-list"
               style={portal ? undefined : { maxHeight: place.listMax }}
+              onScroll={e => {
+                if (!pageSize || !limit || limit >= shown.length) return;
+                const list = e.currentTarget;
+                if (list.scrollTop + list.clientHeight >= list.scrollHeight - 160) setLimit(limit + pageSize);
+              }}
               onKeyDown={e => {
                 if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
                 e.preventDefault();
@@ -320,7 +335,7 @@ export function IconPicker({
                   </span>
                 </button>
               ) : null}
-              {shown.map((o, i) => [
+              {shown.slice(0, limit).map((o, i) => [
                 o.group && o.group !== shown[i - 1]?.group ? (
                   <div className="icon-picker-group" key={`g-${o.group}`}>
                     {o.group}

@@ -18,6 +18,13 @@ assert.equal(nextPlanName([{ name: "PvM" }, { name: "Training plan 4" }]), "Plan
 assert.equal(nextPlanName([{ name: "pLAn 10" }, { name: "Plan 2" }]), "Plan 11");
 
 const item = { id: "ore", type: "Item", name: "Ore" };
+const { actionIcon } = await load("api/icons.ts");
+const catches = [{ item: { icon: "cod.png" }, perHour: 20 }, { item: { icon: "shrimp.png" }, perHour: 40 }];
+assert.equal(actionIcon("Assets/Icons/missing_artwork.png", catches), "shrimp.png");
+assert.equal(actionIcon(undefined, [{ item: catches[1].item, quantity: 4 }, { item: catches[0].item, quantity: 2 }]), "shrimp.png");
+assert.equal(actionIcon("spot.png", catches), "spot.png");
+assert.equal(actionIcon(undefined, []), undefined);
+
 const goals = [
   { id: "a", group: "group", kind: "item", item: "bars", quantity: 3, useBank: false, sources: { ore: "buy" } },
   { id: "b", group: "group", kind: "action", rowId: "bars", skill: "smithing", count: 4 },

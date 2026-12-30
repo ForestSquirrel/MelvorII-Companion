@@ -182,6 +182,17 @@
 
 .classic-planner .planner-steps-wrap.is-single { grid-template-columns: minmax(0, 1fr); }
 
+/* Keep the stop controls in place as the selected skill and action change. */
+.planner-skill-field { width: min(165px, 100%); }
+.planner-action-field { flex: 1 1 220px; min-width: 0; }
+.classic-action-target {
+  display: flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
 /* Stable Planner sales */
 .classic-gp-input { display: inline-flex; gap: 6px; align-items: center; }
 .classic-gold, .classic-sales {
