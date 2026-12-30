@@ -22,9 +22,10 @@ internal sealed class QuestView(Lookups lk, SaveWatcher? save)
     public IReadOnlyList<QuestDto> List()
     {
         var state = Unlocks?.Current?.State ?? (save?.Current is { } s ? new PlayerState(s, lk.Data) : null);
+        var reasons = new Dictionary<string, QuestBlock>();
         var (completable, blocked) = state is null
             ? (new HashSet<string>(), new Dictionary<string, string>(StringComparer.Ordinal))
-            : Planner.Plan(state);
+            : Planner.Plan(state, reasons);
 
         var list = new List<QuestDto>();
         foreach (var q in Planner.Registered().OrderBy(q => q.Json.TryGetProperty("Category", out var c) && c.GetString() is { } cat ? Name(cat) : "")
@@ -32,12 +33,27 @@ internal sealed class QuestView(Lookups lk, SaveWatcher? save)
         {
             var progress = state?.Quests.GetValueOrDefault(q.Id);
             string questState = progress?.State.ToString() ?? QuestState.Unstarted.ToString();
+            var reason = reasons.GetValueOrDefault(q.Id);
+            var target = reason is { Type: { } type, Id: { } id }
+                ? type is "Quest" or "Item" or "Enemy" or "Dungeon" ? lk.Ref(type, id)
+                    : lk.Index.MainOutputOf(type, id) is { } item ? lk.Ref("Item", item) : null
+                : null;
             list.Add(new QuestDto(
                 q.Id, q.DisplayName ?? Skills.Name(q.Id), q.Icon, Category(q), Lookups.PlainText(Description(q)),
                 questState, Skills.DescribeRequirements(q), RequirementParts(q.Json), completable.Contains(q.Id),
-                blocked.GetValueOrDefault(q.Id), Steps(q, progress)));
+                blocked.GetValueOrDefault(q.Id), Steps(q, progress), target, reason?.Step));
         }
         return list;
+    }
+
+    public IReadOnlyList<GuideQuest>? Guide(string id)
+    {
+        var current = Unlocks?.Current;
+        var bank = current?.Save.HasComponent(BankReader.BankEntity, BankReader.InventoryComponent) == true
+            ? current.Save.ReadBank() : new Dictionary<string, long>();
+        if (current is not null)
+            foreach (var (currency, balance) in current.Save.ReadWallet()) bank[currency] = balance;
+        return Planner.Guide(id, current?.State, bank);
     }
 
     private int IndexOf(string questId)

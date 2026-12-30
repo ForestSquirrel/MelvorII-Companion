@@ -6,6 +6,8 @@ using Melvor.Core.Saves;
 
 namespace Melvor.Core.Progress;
 
+public sealed record QuestBlock(string Text, string? Type = null, string? Id = null, int? Step = null);
+
 /// <summary>
 /// Which unclaimed quests the player could finish with what they've unlocked now (levels, areas, purchases…,
 /// not the bank). A quest is completable when its requirements are met (earlier quests counting once they're
@@ -13,7 +15,7 @@ namespace Melvor.Core.Progress;
 /// goals (kill this enemy, make/gain this item, cut this tree…), condition goals and item costs can be done.
 /// Levels aren't raised along the way: a step behind a level you don't have makes the quest not completable.
 /// </summary>
-public sealed class QuestPlanner(GameData data, ReverseIndex index, Skills skills, Locations locations)
+public sealed partial class QuestPlanner(GameData data, ReverseIndex index, Skills skills, Locations locations)
 {
     public const string QuestType = "Quest";
 
@@ -38,8 +40,9 @@ public sealed class QuestPlanner(GameData data, ReverseIndex index, Skills skill
     public IReadOnlySet<string> Completable(PlayerState state) => Plan(state).Completable;
 
     /// <summary>Completable quests, and for the others the first thing in the way ("Step 3: …").</summary>
-    public (IReadOnlySet<string> Completable, IReadOnlyDictionary<string, string> Blocked) Plan(PlayerState state)
+    public (IReadOnlySet<string> Completable, IReadOnlyDictionary<string, string> Blocked) Plan(PlayerState state, IDictionary<string, QuestBlock>? reasons = null)
     {
+        reasons?.Clear();
         var done = Registered().Select(q => q.Id).Where(state.QuestClaimed).ToHashSet(StringComparer.Ordinal);
         var blocked = new Dictionary<string, string>(StringComparer.Ordinal);
         bool changed = true;
@@ -50,7 +53,13 @@ public sealed class QuestPlanner(GameData data, ReverseIndex index, Skills skill
             foreach (var q in Registered())
             {
                 if (done.Contains(q.Id)) continue;
-                if (Blocker(q, q.Id, assumed) is { } why) { blocked[q.Id] = why; continue; }
+                if (Blocker(q, q.Id, assumed) is { } why)
+                {
+                    blocked[q.Id] = why.Text;
+                    if (reasons is not null) reasons[q.Id] = why;
+                    continue;
+                }
+                reasons?.Remove(q.Id);
                 done.Add(q.Id);
                 blocked.Remove(q.Id);
                 changed = true;
@@ -60,9 +69,13 @@ public sealed class QuestPlanner(GameData data, ReverseIndex index, Skills skill
     }
 
     /// <summary>Null when the quest can be finished; else what stops it.</summary>
-    private string? Blocker(GameObject quest, string id, PlayerState state)
+    private QuestBlock? Blocker(GameObject quest, string id, PlayerState state)
     {
-        if (Met(state.With(canEquip: item => Gettable(item, state)), quest.Json, "Requirements") == false) return "Requirements: " + (skills.DescribeRequirements(quest) ?? "not met");
+        if (Met(state.With(canEquip: item => Gettable(item, state)), quest.Json, "Requirements") == false)
+        {
+            string text = "Requirements: " + (skills.DescribeRequirements(quest) ?? "not met");
+            return ConditionBlock(text, quest.Json.GetProperty("Requirements"), state);
+        }
         var progress = state.Quests.GetValueOrDefault(id);
         if (!quest.Json.TryGetProperty("Steps", out var steps) || steps.ValueKind != JsonValueKind.Array) return null;
         // Items the quest has you make or loot along the way: held for later equip conditions and costs.
@@ -72,8 +85,6 @@ public sealed class QuestPlanner(GameData data, ReverseIndex index, Skills skill
         {
             string stepId = i.ToString(System.Globalization.CultureInfo.InvariantCulture);
             bool stepDone = progress?.Steps.GetValueOrDefault(stepId) == QuestStepState.Complete;
-            var stepState = state.With(activeStep: (id, i));
-            var active = stepState.With(canEquip: item => gained.Contains(item) || Gettable(item, stepState));
             if (step.TryGetProperty("TasksInOrder", out var tasks) && tasks.ValueKind == JsonValueKind.Array)
             {
                 int t = 0;
@@ -81,7 +92,13 @@ public sealed class QuestPlanner(GameData data, ReverseIndex index, Skills skill
                 {
                     string taskId = t++.ToString(System.Globalization.CultureInfo.InvariantCulture);
                     bool done = stepDone || progress?.Tasks.GetValueOrDefault(stepId)?.GetValueOrDefault(taskId) == QuestStepState.Complete;
-                    if (!done && TaskBlocker(task, active, gained) is { } why) return $"Step {i + 1}: {why}";
+                    if (!done)
+                    {
+                        var context = state.AtTask(id, i, t - 1);
+                        var active = context.With(canEquip: item => gained.Contains(item) || Gettable(item, context));
+                        if (TaskBlocker(task, active, gained) is { } why)
+                            return why with { Text = $"Step {i + 1}: {why.Text}", Step = i };
+                    }
                     foreach (var item in GoalItems(task)) gained.Add(item);
                 }
             }
@@ -94,21 +111,38 @@ public sealed class QuestPlanner(GameData data, ReverseIndex index, Skills skill
         task.TryGetProperty("Goals", out var goals) && goals.ValueKind == JsonValueKind.Array
             ? goals.EnumerateArray().Select(g => Str(Data(g), "Item")).OfType<string>() : [];
 
-    private string? TaskBlocker(JsonElement task, PlayerState s, HashSet<string> gained)
+    private static QuestBlock ConditionBlock(string text, JsonElement conditions, PlayerState state)
+    {
+        foreach (var group in PlayerState.ConditionGroups(conditions))
+        {
+            if (!group.All(c => state.Check(c) == false)) continue;
+            var d = Data(group[0]);
+            foreach (string key in new[] { "Quest", "Item", "Enemy", "Dungeon", "ShopPurchase" })
+                if (Str(d, key) is { } id) return new(text, key, id);
+            break;
+        }
+        return new(text);
+    }
+
+    private QuestBlock? TaskBlocker(JsonElement task, PlayerState s, HashSet<string> gained)
     {
         var made = new HashSet<string>(gained, StringComparer.Ordinal);
         if (task.TryGetProperty("Goals", out var goals) && goals.ValueKind == JsonValueKind.Array)
             foreach (var g in goals.EnumerateArray())
             {
-                if (!GoalDoable(g, s)) return GoalText(g);
+                if (!GoalDoable(g, s))
+                {
+                    var target = GoalObject(g);
+                    return new(GoalText(g), target?.Type, target?.Id);
+                }
                 if (Str(Data(g), "Item") is { } item) { made.Add(item); gained.Add(item); }
             }
         if (task.TryGetProperty("ConditionGoals", out var cg) && cg.ValueKind == JsonValueKind.Array && s.AllMet(cg) == false)
-            return skills.DescribeRequirements(new GameObject("", "", JsonDocument.Parse($"{{\"Requirements\":{cg.GetRawText()}}}").RootElement)) ?? "condition not met";
+            return ConditionBlock(skills.DescribeRequirements(new GameObject("", "", JsonDocument.Parse($"{{\"Requirements\":{cg.GetRawText()}}}").RootElement)) ?? "condition not met", cg, s);
         if (task.TryGetProperty("Costs", out var costs) && costs.ValueKind == JsonValueKind.Object
             && costs.TryGetProperty("Items", out var items) && items.ValueKind == JsonValueKind.Array)
             foreach (var c in items.EnumerateArray())
-                if (Str(c, "Item") is { } item && !made.Contains(item) && !Gettable(item, s)) return $"can't get {Name(item)} yet";
+                if (Str(c, "Item") is { } item && !made.Contains(item) && !Gettable(item, s)) return new($"can't get {Name(item)} yet", "Item", item);
         return null;
     }
 
@@ -135,7 +169,7 @@ public sealed class QuestPlanner(GameData data, ReverseIndex index, Skills skill
         {
             var o = Str(goal, "Type") == "MelvorBase:ActionGainItem"
                 ? index.SourcesOf(target).Select(e => data.Get(e.SourceType, e.SourceId)).FirstOrDefault(x => x is not null)
-                : data.ById(target).FirstOrDefault();
+                : GoalObject(goal);
             if (o is not null && o.Type != "Enemy") req = skills.DescribeRequirements(o);
         }
         return verb + what + (req is null ? "" : $" (needs {req})");
@@ -156,14 +190,36 @@ public sealed class QuestPlanner(GameData data, ReverseIndex index, Skills skill
             }
             case "MelvorBase:CombatKillEnemy":
                 return Str(d, "Enemy") is not { } enemy || EnemyFightable(enemy, s);
-            case "MelvorBase:CompleteDungeon":
-                return Str(d, "Dungeon") is not { } dungeon || ObjectDoable(data.ById(dungeon).FirstOrDefault(), s);
         }
-        // Recipe / pickpocket target / animal / course / observation event: that object must be doable.
-        foreach (var key in new[] { "Recipe", "Target", "Animal", "Course", "Event" })
-            if (Str(d, key) is { } target)
-                return ObjectDoable(data.ById(target).FirstOrDefault(), s);
-        return true;
+        return GoalObject(goal) is not { } action || ObjectDoable(action, s);
+    }
+
+    // Recipes often share their id with their product, which has no action requirements.
+    private GameObject? GoalObject(JsonElement goal)
+    {
+        var d = Data(goal);
+        foreach (var key in new[] { "Item", "Enemy", "Dungeon", "Recipe", "Target", "Animal", "Course", "Event" })
+        {
+            if (Str(d, key) is not { } id) continue;
+            string type = key switch
+            {
+                "Recipe" => Str(goal, "Type") switch
+                {
+                    "MelvorBase:MiningMineRock" => "MiningRecipe",
+                    "MelvorBase:WoodcuttingCutTree" => "WoodcuttingRecipe",
+                    "MelvorBase:FarmingPlantRecipe" => "FarmingRecipe",
+                    "MelvorBase:FiremakingBurnRecipe" => "FiremakingRecipe",
+                    _ => "ArtisanRecipe",
+                },
+                "Target" => "ThievingRecipe",
+                "Animal" => "HuntingAnimal",
+                "Course" => "AgilityCourse",
+                "Event" => "AstrologyObservationEvent",
+                _ => key,
+            };
+            return data.Get(type, id) ?? data.ById(id).FirstOrDefault();
+        }
+        return null;
     }
 
     /// <summary>Some way to get the item is open now (its inputs aren't followed).</summary>

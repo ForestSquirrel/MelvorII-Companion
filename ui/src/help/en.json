@@ -125,6 +125,14 @@
   "train.nextSteps": {"screen": "combatsim", "title": "Plan this fight in v2", "tip": "Open Planner v2 (Beta) with the skills from this search and the displayed setup, including the runner-up if selected.", "more": "Choose the level there. The simulator checks your save for equipment, supplies and Slayer assignments."},
   "train.find": {"screen": "combatsim", "tip": "Find the enemies where you'd train fastest, each with its best loadout."},
 
+  "quests.jump": {"screen": "quests", "tip": "Open the quest, item, enemy or dungeon behind this warning. Other conditions open the quest guide."},
+  "quests.guide": {"screen": "quests", "tip": "See the remaining tasks in order, including earlier quests, levels, equipment and materials.", "more": "The guide shows one route with base recipe amounts and bank stock. A partly finished task shows its full objective. Random drops may take several tries. Check an item for alternative sources."},
+  "quests.back": {"screen": "quests", "tip": "Return to the quest list."},
+  "quests.task": {"screen": "quests", "tip": "Select a task to see its requirements. The numbers show the step and task in that quest."},
+  "quests.level": {"screen": "quests", "tip": "Jump to the task that needs this level. Each skill shows its highest requirement on the displayed route."},
+  "quests.source": {"screen": "quests", "tip": "Open the item, enemy or area. An earlier task link takes you to the step that supplies the item."},
+  "quests.view": {"screen": "quests", "tip": "Switch between the list and the graph for this task."},
+  "quests.graph": {"screen": "quests", "tip": "Follow each branch from left to right. Drag the background to move around and scroll to zoom."},
   "quests.hideDone": {"screen": "quests", "tip": "Hide quests you've completed."},
 
   "live.collections": {"screen": "live", "tip": "Your collections: pets, openables, masteries, astrology and auroras."},

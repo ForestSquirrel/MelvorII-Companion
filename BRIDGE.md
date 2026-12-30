@@ -93,7 +93,8 @@ How to handle it:
 | `GET /api/items`, `GET /api/items/{id}`, `GET /api/items/{id}/tree` | Item list, detail, acquisition tree |
 | `GET /api/item-stats` | Equipment stats (`StatInfo[]`: id, name, category) for the Items tab's advanced search; the list's `facets` carry the values |
 | `GET /api/enemies`, `GET /api/enemies/{id}`, `GET /api/areas` | Enemies and combat areas/dungeons |
-| `GET /api/tags`, `GET /api/equipment`, `GET /api/quests` | Tags, gear state, quests |
+| `GET /api/tags`, `GET /api/equipment`, `GET /api/quests` | Tags, gear state, quests. An optional `blockerTarget` links to an item, enemy, dungeon or prerequisite quest. `blockerStep` is the zero-based fallback step. |
+| `GET /api/quests/{id}/guide` | Ordered prerequisite quests followed by the selected quest. Unknown or unregistered IDs return 404. |
 | `GET /api/calc`, `GET /api/calc/{skill}` | Skilling calculators |
 | `GET /api/live` | Live activity |
 | `GET /api/money` | Money making. Each row gives direct `rawGp`, `sellGp` and `sells` per hour of the action. `supplyHours` and `supplyGp` fund that hour from scratch. `chainGp` is the net total per hour including supplies, (raw + sold − fees) / (1 + supply hours). When a supply has no repeatable source the net rate is absent and `missing` identifies the input. Full chain compares alternatives per skill and action. Gross tables use the original setup. |
@@ -204,6 +205,22 @@ planner’s badge. The switch leaves both job slots and the v2 tracker alone.
 **+ Plan** adds a goal or targets in Planner. **+ v2** adds a new goal in
 Planner v2. Shift-click also opens the selected planner. Training and Guild
 task previews open in v2.
+
+### Quest guide
+
+The Quests list keeps its inexpensive unlock check. **Show guide** fetches a route
+for one quest and refreshes it when the save changes. Each entry has `id`, `name`
+and `tasks`. Each task has a stable `key`, one-based `step` and `task` numbers
+(zero for quest requirements or claiming), and `goals`. The guide skips finished
+tasks. Opening a claimed quest directly shows its original tasks for reference.
+
+Each goal and its recursive `children` have a `label` and `status` of `action`,
+`needed`, `met`, `planned`, `choice` (any child suffices) or `unknown`.
+Optional `type`, `id` and `icon` identify a destination. `from` links to a task
+that supplies an item. `current` and `target` describe a condition or allocated
+stock and the amount needed. One selected source is expanded per material.
+Quantities use base recipes, full objectives for unfinished tasks, and bank
+stock allocated in task order. Random drops do not guarantee a completion count.
 
 ### Planner v2 (Beta) goals and one-off questions
 
