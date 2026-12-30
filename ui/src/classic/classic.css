@@ -20,7 +20,6 @@
 .classic-planner .planner-head > .planner-header-actions { margin-inline-start: auto; }
 .classic-planner .planner-head > div:first-child { flex: 1 1 320px; }
 .classic-planner .planner-scroll { container-type: inline-size; }
-.classic-planner .planner-target-edit { width: min(720px, 100cqw); }
 .classic-planner .planner-scroll, .planner-target-edit {
   scrollbar-gutter: stable;
 }
@@ -48,6 +47,7 @@
 /* ---------- Planner: targets, Steps (phases) and Tree views (revamp) ---------- */
 
 .planner-targets {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
@@ -126,8 +126,17 @@
   height: 100%;
 }
 
-.planner-target-edit {
-  width: min(720px, 80vw);
+/* Keep setup inside the strip even when a new target is near the right edge. */
+.planner-targets > .planner-pop:has(> .planner-target-edit) {
+  position: static;
+  anchor-name: --editing-target;
+}
+
+.planner-targets .planner-target-edit {
+  --editor-width: min(720px, 100%);
+  width: var(--editor-width);
+  left: clamp(0px, anchor(--editing-target left, 0px), 100% - var(--editor-width));
+  top: calc(anchor(--editing-target bottom, 100%) + 6px);
 }
 
 .planner-target-editor {

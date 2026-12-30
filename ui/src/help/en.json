@@ -307,7 +307,7 @@
   "paths.restart": {"hover": "Close the tool and open it again with the new game folder"},
   "save.refresh": {"hover": "Look for saves again."},
 
-  "classic.add": {"screen": "classic", "tip": "Add a goal for a level, action count, GP target, item, fight, Agility technique or checklist line.", "side": "left"},
+  "classic.add": {"screen": "classic", "tip": "Choose a goal type to open its setup in a new tab. Your changes apply as you edit. Click Done to close setup.", "side": "left"},
   "classic.clear": {"screen": "classic", "level": "advanced", "tip": "Remove every goal.", "side": "bottom"},
   "classic.summary": {"screen": "classic", "tip": "The whole plan at a glance: total time, goals, items shared between goals and items no step makes.", "more": "Total time: goals run one after another. Goals: how many there are, are in progress (by your save) and are marked done. Shared: items two or more goals need. Missing: items no step makes.", "side": "bottom"},
   "classic.options": {"screen": "classic", "tip": "Plan-wide settings that apply to every goal.", "more": "Best loadout for every fight, overnight friendly mode, fight supplies as steps, the item lists (sell by default, free or ignored), farming & ranching, and clearing every goal.", "side": "left"},
@@ -343,7 +343,7 @@
   "classic.treeLegend": {"screen": "classic", "level": "advanced", "tip": "Bar colours on the tree's nodes. Expand all / Collapse all open or close every branch."},
   "classic.nodeDetail": {"screen": "classic", "level": "advanced", "tip": "The selected node: every way to get its item (the fastest by default), and the step's fight, setup and actions.", "more": "Pick another way to get the item. Also shows whether this target counts your bank and which other goals need the same item."},
   "classic.neededBy": {"screen": "classic", "level": "advanced", "tip": "How many of this item each goal needs (its steps' inputs and its item targets), and all goals together."},
-  "classic.addTarget": {"screen": "classic", "level": "advanced", "tip": "Add another target to this goal: it runs after the goal's other targets, in this tab."},
+  "classic.addTarget": {"screen": "classic", "level": "advanced", "tip": "Choose a type to set up a new target in this tab. It runs after the goal’s other targets."},
   "classic.shopping": {"screen": "classic", "level": "advanced", "tip": "Inputs the bank won't have when they're needed. “+ Get these” adds a goal that makes them (their inputs first)."},
   "classic.move": {"screen": "classic", "level": "advanced", "tip": "Move a target earlier or later inside this goal. (Drag the tabs to move whole goals.)"},
   "classic.method": {"screen": "classic", "level": "advanced", "tip": "How the level is reached: Counting inputs (default), Inputs free, or Chosen actions.", "more": "Counting inputs: the most XP per hour of total time over each level: the time to get what it spends, minus what your bank covers (with count bank on), plus the XP getting it gives this skill (smelting bars levels Smithing too). Inputs no source gets rule an action out unless the bank covers them.\n\nInputs free: the raw XP/h. Chosen: only the actions you pick (the fastest of them at each level).\n\nEvery way also weighs the action with and without its toolbelt consumables (potions, tools) and takes the faster in total time."},

@@ -133,6 +133,11 @@ export function PlannerScreen({
   const [confirmBest, setConfirmBest] = useState(false);
   const [listsOpen, setListsOpen] = useState(false);
   const [farmOpen, setFarmOpen] = useState(false);
+  // Only the newly mounted target starts open. Revisiting its tab should not reopen it.
+  const [newTarget, setNewTarget] = useState<string>();
+  useEffect(() => {
+    if (newTarget) setNewTarget(undefined);
+  }, [newTarget]);
   useEffect(() => {
     if (hostConnected) void ensureLists();
   }, [hostConnected]);
@@ -204,7 +209,7 @@ export function PlannerScreen({
         </div>
         <div className="planner-header-actions">
           <PlanOptions onBest={() => setConfirmBest(true)} onLists={() => setListsOpen(true)} onFarming={() => setFarmOpen(true)} />
-          <AddGoalMenu skills={skills.value ?? []} data-help="classic.add" />
+          <AddGoalMenu skills={skills.value ?? []} onCreate={setNewTarget} data-help="classic.add" />
         </div>
       </header>
       {tabs.length ? <GoalTabs tabs={tabs} stats={stats} skills={skills.value ?? []} /> : null}
@@ -251,6 +256,8 @@ export function PlannerScreen({
               <GoalTabView
                 key={current.id}
                 tab={current}
+                newTarget={newTarget}
+                onCreate={setNewTarget}
                 tabs={tabs}
                 stats={stats.get(current.id)}
                 steps={steps}
@@ -305,6 +312,8 @@ function leftAfter(tabs: PlanTab[], steps: Map<string, PlanStep>, startBank: Rec
 /** One goal's tab: its name and progress, targets, view switch (Steps / Tree / Materials) and the view. */
 function GoalTabView({
   tab,
+  newTarget,
+  onCreate,
   tabs,
   stats,
   steps,
@@ -313,6 +322,8 @@ function GoalTabView({
   onOpenCalc,
 }: {
   tab: PlanTab;
+  newTarget?: string;
+  onCreate: (id: string) => void;
   /** Every tab, in plan order. */
   tabs: PlanTab[];
   stats?: TabStats;
@@ -441,7 +452,7 @@ function GoalTabView({
         <button type="button" className="btn btn--ghost btn--small" data-help="classic.dismissExport"
           aria-label="Dismiss" onClick={() => setCopy(undefined)}>×</button>
       </div>}
-      <TargetStrip tab={tab} steps={steps} skills={skills} live={live} done={done} />
+      <TargetStrip tab={tab} steps={steps} skills={skills} live={live} done={done} newTarget={newTarget} onCreate={onCreate} />
       {done ? null : <GoalSettings tab={tab} />}
       {roots.map(step => step.gold && (view !== "tree" || step.gold.target) ? (
         <GoldSummary key={step.goalId} step={step} live={live} />
@@ -524,12 +535,16 @@ function GoalSettings({ tab }: { tab: PlanTab }) {
 /** The goal's targets as cards (what each asks for, how far the save is); a card opens its editor. */
 function TargetStrip({
   tab,
+  newTarget,
+  onCreate,
   steps,
   skills,
   live,
   done,
 }: {
   tab: PlanTab;
+  newTarget?: string;
+  onCreate: (id: string) => void;
   steps: Map<string, PlanStep>;
   skills: CalcSkill[];
   live?: LiveInfo;
@@ -568,6 +583,7 @@ function TargetStrip({
         return (
           <Popover
             key={g.id}
+            defaultOpen={g.id === newTarget}
             className={`planner-target${stuck ? " is-stuck" : ""}${now ? " is-now" : ""}`}
             align="left"
             panelClass="planner-target-edit"
@@ -635,7 +651,7 @@ function TargetStrip({
           </Popover>
         );
       })}
-      {!done ? <AddGoalMenu skills={skills} tab={tab.id} label="+ Add target" className="planner-target planner-target--add" align="left" data-help="classic.addTarget" /> : null}
+      {!done ? <AddGoalMenu skills={skills} tab={tab.id} onCreate={onCreate} label="+ Add target" className="planner-target planner-target--add" align="left" data-help="classic.addTarget" /> : null}
     </div>
   );
 }

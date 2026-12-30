@@ -29,6 +29,7 @@ import { Select } from "../components/Select";
  */
 export function Popover({
   label,
+  defaultOpen = false,
   className = "btn",
   align = "right",
   "data-help": help,
@@ -37,6 +38,7 @@ export function Popover({
   children,
 }: {
   label: ReactNode;
+  defaultOpen?: boolean;
   className?: string;
   align?: "left" | "right";
   "data-help"?: string;
@@ -44,8 +46,14 @@ export function Popover({
   panelClass?: string;
   children: (close: () => void) => ReactNode;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const ref = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    if (!defaultOpen) return;
+    const panel = ref.current?.querySelector<HTMLElement>(".planner-pop-panel");
+    panel?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    panel?.querySelector<HTMLElement>("button:enabled, input:enabled, select:enabled")?.focus({ preventScroll: true });
+  }, [defaultOpen]);
   useEffect(() => {
     if (!open) return;
     // Floating lists rendered elsewhere (an item picker's results) mark themselves data-popover-keep: still "inside".
@@ -195,6 +203,7 @@ function LayoutOptions() {
 /** "+ Add goal ▾": a new tab with one goal of the kind picked; with `tab`, a new target in that tab instead. */
 export function AddGoalMenu({
   skills,
+  onCreate,
   label = "+ Add goal ▾",
   className = "btn btn--primary",
   tab,
@@ -202,6 +211,7 @@ export function AddGoalMenu({
   "data-help": help,
 }: {
   skills: CalcSkill[];
+  onCreate: (id: string) => void;
   label?: ReactNode;
   className?: string;
   tab?: string;
@@ -219,6 +229,7 @@ export function AddGoalMenu({
             onClick={() => {
               close();
               const g = newGoal(kind, skills);
+              onCreate(g.id);
               if (tab) addTargets(tab, [g]);
               else addGoalTab([g]);
             }}
