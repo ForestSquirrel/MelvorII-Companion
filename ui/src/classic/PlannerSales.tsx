@@ -34,11 +34,12 @@ export function SalePicker({ step, preview = false }: { step: PlanStep; preview?
       const value = (r: PlanSale) => (hourly ? r.perHour : r.sold + r.stock) * r.price;
       return <section key={key}>
         <div className="classic-sales-head">
-          <strong>{groups.size > 1 ? rows[0].name : "Makes"} · {hourly ? "per hour" : "planned"}</strong>
+          <strong>{groups.size > 1 ? `Sell drops from ${rows[0].name}` : "Sell drops from this activity"}</strong>
           <button type="button" onClick={() => all(true)} data-help="classic.sellAll">Sell all</button>
           <button type="button" onClick={() => all(false)} data-help="classic.keepAll">Keep all</button>
           <button type="button" disabled={!current} onClick={() => change()} data-help="classic.resetSales">Reset</button>
         </div>
+        <div className="classic-sale-hint">Tick items to sell for this goal{hourly ? " · Hourly estimates" : ""}</div>
         <div className="classic-sale-items">
           {rows.map(r => {
             const item = lookup(r.item, "Item");
@@ -48,16 +49,22 @@ export function SalePicker({ step, preview = false }: { step: PlanStep; preview?
               <input type="checkbox" checked={on} aria-label={`Sell ${name}`}
                 onChange={() => change({ ...current, [r.item]: !on })} />
               <ItemIcon name={name} icon={item?.icon} size={19} />
-              <span>{name}
-                {!hourly && on && r.stock > 0 && <small>{amount(r.stock)} from bank</small>}
-                {!hourly && on && r.made > r.sold + 1e-6 && <small>{amount(r.made - r.sold)} kept for the plan</small>}
-              </span>
+              <span className="classic-sale-name" title={name}>{name}</span>
               <span>×{amount(hourly ? r.perHour : on ? r.sold + r.stock : r.made)}</span>
               <strong>{on ? `${amount(value(r))} GP` : "Keep"}</strong>
             </label>;
           })}
         </div>
         <div className="classic-sale-total">{hourly ? "Sale value per hour" : "Planned sales"} · {amount(rows.reduce((sum, r) => sum + (checked(r.item) ? value(r) : 0), 0))} GP</div>
+        {!hourly && rows.map(r => {
+          if (!checked(r.item)) return null;
+          const notes = [];
+          if (r.stock > 0) notes.push(`${amount(r.stock)} from bank`);
+          if (r.keep > 0 && r.made > r.sold + 1e-6) notes.push(`${amount(r.made - r.sold)} kept for the plan`);
+          return notes.length ? <div key={r.item} className="classic-sale-hint">
+            {lookup(r.item, "Item")?.name ?? r.item} · {notes.join(" · ")}
+          </div> : null;
+        })}
       </section>;
     })}
   </div>;
@@ -78,7 +85,7 @@ export function GoldSummary({ step, live }: { step: PlanStep; live?: LiveInfo })
       <span>Sellable now {amount(progress.sellable)} GP</span>
       {remaining && rate > 0 ? <span>~{planHours(remaining / rate)} left</span> : null}
     </div>}
-    {!step.reached && target ? <span className="planner-error">{step.notes[0] ?? "Choose a source of GP."}</span> :
+    {!step.reached && target ? <div className="planner-error">{step.notes[0] ?? "Choose a source of GP."}</div> :
       <div>
         <strong>Plan · {amount(g.net)} GP</strong>
         {g.direct > 0 && <span>Direct {amount(g.direct)}</span>}

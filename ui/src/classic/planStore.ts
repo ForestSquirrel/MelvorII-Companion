@@ -324,10 +324,9 @@ let seeding: Promise<void> | undefined;
 /** Seeds the lists from the host's defaults the first time (nothing stored yet); no-op afterwards. */
 export function ensureLists(): Promise<void> {
   if (state.listsReady) return Promise.resolve();
-  seeding ??= api
-    .planListDefaults()
-    .then((d) => {
-      if (!state.listsReady) setLists({ whitelist: d.whitelist.map((r) => r.id), blacklist: d.blacklist.map((r) => r.id) });
+  seeding ??= defaultLists()
+    .then((lists) => {
+      if (!state.listsReady) setLists(lists);
     })
     .catch(() => {
       seeding = undefined;
@@ -335,10 +334,9 @@ export function ensureLists(): Promise<void> {
   return seeding;
 }
 
-/** Puts the item lists back to the host's defaults. */
-export async function resetLists() {
+export async function defaultLists() {
   const d = await api.planListDefaults();
-  setLists({ sellByDefault: [], whitelist: d.whitelist.map((r) => r.id), blacklist: d.blacklist.map((r) => r.id) });
+  return { sellByDefault: [], whitelist: d.whitelist.map((r) => r.id), blacklist: d.blacklist.map((r) => r.id) };
 }
 
 /** Turns "always use the best loadout" on or off (the plan recomputes: the key changes). */

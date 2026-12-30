@@ -309,6 +309,29 @@ globalThis.localStorage = {
 };
 globalThis.window = { clearTimeout, setTimeout };
 const classic = await load("classic/planStore.ts");
+// Bulk list edits are staged separately from persisted settings.
+{
+  const { editList, listMatches } = await load("classic/itemLists.ts");
+  const catches = Array.from({ length: 60 }, (_, i) => ({
+    id: String(i), name: "Fish " + i, type: "Item", obtainedFrom: ["Fishing", "Combat"], owned: i,
+    sellsFor: { amount: 10, currency: { id: "MelvorBase:GoldPieces" } },
+  }));
+  const catalog = [...catches, { ...catches[0], type: "Pet" }, { ...catches[0], id: "unsellable", sellsFor: undefined },
+    { ...catches[0], id: "bait", obtainedFrom: ["Shop"], tags: ["Fishing"] }];
+  const fishing = listMatches(catalog, "sellByDefault", new Set(), "", "Fishing", false, false);
+  assert.deepEqual(fishing, catches);
+  const original = { sellByDefault: ["bait"], whitelist: ["0"], blacklist: [] };
+  const bulk = editList(original, "sellByDefault", fishing.map(i => i.id), true);
+  assert.equal(bulk.sellByDefault.length, 61);
+  assert.deepEqual(editList(bulk, "sellByDefault", fishing.map(i => i.id), false), original);
+  const withoutOne = editList(bulk, "sellByDefault", ["1"], false);
+  assert.equal(listMatches(catalog, "sellByDefault", new Set(withoutOne.sellByDefault), " FISH ", "Fishing", true, true).length, 58);
+  const ignored = editList(bulk, "blacklist", ["0"], true);
+  assert.deepEqual(ignored.whitelist, []);
+  assert.deepEqual(ignored.sellByDefault, bulk.sellByDefault);
+  assert.deepEqual(editList(ignored, "whitelist", ["0"], true), bulk);
+  assert.deepEqual(original.sellByDefault, ["bait"]);
+}
 const v2 = await load("data/planStore.ts");
 const read = key => JSON.parse(storage.get(key));
 classic.addGoalTab([goals[0]]);

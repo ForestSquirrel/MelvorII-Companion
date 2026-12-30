@@ -36,8 +36,6 @@ import {
   setAlwaysBestLoadout,
   setFarming,
   ensureLists,
-  resetLists,
-  setLists,
   GOAL_COLORS,
   type PlanTab,
 } from "./planStore";
@@ -48,6 +46,7 @@ import { PlannerOverview } from "./PlannerOverview";
 import { indexTab, tabRoots } from "./plannerFlat";
 import { GoalSide, GoalSteps, PlanLedger, PlannerViewToggle, type OtherGoal } from "./PlannerSteps";
 import { usePlannerLayout, usePlannerView } from "./plannerLayout";
+import { ListsDialog } from "./ListsDialog";
 import { GoldSummary, SalePicker } from "./PlannerSales";
 import { GoalTree } from "./PlannerTree";
 import { AddGoalMenu, GoalDot, GoalTabs, PlanOptions, Popover } from "./PlannerTabs";
@@ -136,7 +135,7 @@ export function PlannerScreen({
   }, [hostConnected]);
   const stale = plan.computedFor !== key;
   const running = !!plan.status && !plan.status.finished;
-  const drift = !stale && result && live ? planDrift(result, live.xp) : [];
+  const drift = result && live ? planDrift(result, live.xp) : [];
 
   // Recompute shortly after the goals change (a running job is replaced). The latest version is read when it fires.
   const versionRef = useRef(version);
@@ -154,8 +153,8 @@ export function PlannerScreen({
 
   const tabs = useMemo(() => planTabs(plan.goals, plan.meta), [plan.goals, plan.meta]);
   const steps = useMemo(() => new Map((plan.result?.steps ?? []).map((s) => [s.goalId, s])), [plan.result]);
-  const shownLive = stale ? undefined : live;
-  const stats = new Map<string, TabStats>(tabs.map((t) => [t.id, tabStats(t, steps, shownLive)]));
+  // Keep the last complete result and its progress together while the next plan runs.
+  const stats = new Map<string, TabStats>(tabs.map((t) => [t.id, tabStats(t, steps, live)]));
 
   if (!hostConnected) {
     return (
@@ -207,7 +206,7 @@ export function PlannerScreen({
       </header>
       {tabs.length ? <GoalTabs tabs={tabs} stats={stats} skills={skills.value ?? []} /> : null}
       <div className="planner-scroll">
-        {drift.length && !running ? (
+        {drift.length ? (
           <div className="planner-savechanged" data-help="classic.refresh">
             Your progress differs from the plan: {drift.join("; ")}.
             <button type="button" className="btn btn--ghost btn--small" onClick={() => void computePlan(version)}>
@@ -244,7 +243,7 @@ export function PlannerScreen({
             </a>
           </div>
         ) : (
-          <LiveContext.Provider value={shownLive}>
+          <LiveContext.Provider value={live}>
             {current ? (
               <GoalTabView
                 key={current.id}
@@ -252,7 +251,7 @@ export function PlannerScreen({
                 tabs={tabs}
                 stats={stats.get(current.id)}
                 steps={steps}
-                result={stale ? undefined : plan.result}
+                result={result}
                 skills={skills.value ?? []}
                 onOpenCalc={onOpenCalc}
               />
@@ -441,7 +440,9 @@ function GoalTabView({
       </div>}
       <TargetStrip tab={tab} steps={steps} skills={skills} live={live} done={done} />
       {done ? null : <GoalSettings tab={tab} />}
-      {roots.map(step => step.gold && <GoldSummary key={step.goalId} step={step} live={live} />)}
+      {roots.map(step => step.gold && (view !== "tree" || step.gold.target) ? (
+        <GoldSummary key={step.goalId} step={step} live={live} />
+      ) : null)}
 
       {done ? null : view === "materials" ? (
         roots.length ? (
@@ -1114,6 +1115,8 @@ function StepView({
           ))}
         </div>
       ) : null}
+      {step.sales?.length ? <SalePicker step={step} /> : null}
+      {flat && step.gold && !step.gold.target ? <GoldSummary step={step} /> : null}
       {step.segments.length ? (
         <table className="planner-table planner-segments">
           <tbody>
@@ -1165,12 +1168,11 @@ function StepView({
         </div>
       ) : null}
       {step.currencies?.length ? (
-        <div className="planner-line" data-help="classic.currencies" title="Shop purchases: GP is taken as free">
+        <div className="planner-line" data-help="classic.currencies" title="Shop purchases reduce estimated GP earnings">
           <span className="planner-line-k">Costs</span>
           <Quantities list={step.currencies} />
         </div>
       ) : null}
-      {step.sales?.length ? <SalePicker step={step} /> : null}
       {step.produced.some(q => !step.sales?.some(s => s.item === q.item.id)) ? (
         <div className="planner-line">
           <span className="planner-line-k">Makes</span>
@@ -1330,88 +1332,6 @@ function FarmingDialog({ onClose }: { onClose: () => void }) {
         </footer>
       </div>
     </div>
-  );
-}
-
-function ListsDialog({ onClose }: { onClose: () => void }) {
-  const { whitelist, blacklist, sellByDefault } = usePlan();
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-  return (
-    <div className="modal-backdrop" onMouseDown={onClose}>
-      <div className="modal planner-lists classic-lists" role="dialog" aria-modal="true" aria-labelledby="planner-lists-title" onMouseDown={(e) => e.stopPropagation()}>
-        <header className="modal-head">
-          <h2 className="panel-title" id="planner-lists-title">
-            Item lists
-          </h2>
-        </header>
-        <div className="modal-body planner-lists-body">
-          <div data-help="classic.sellDefault">
-            <ItemList title="Sell by default" hint="Plan to sell surplus drops from any goal. Change individual activities in Tree."
-              ids={sellByDefault} onChange={ids => setLists({ sellByDefault: ids })} />
-          </div>
-          <div data-help="classic.whitelist">
-          <ItemList
-            title="Whitelist — free"
-            hint="Treat these items as unlimited. The planner leaves your bank stock untouched."
-            ids={whitelist}
-            onChange={(ids) => setLists({ whitelist: ids })}
-          />
-          </div>
-          <div data-help="classic.blacklist">
-          <ItemList
-            title="Blacklist — ignored"
-            hint="Skip actions that use these items or make them as their main product."
-            ids={blacklist}
-            onChange={(ids) => setLists({ blacklist: ids })}
-          />
-          </div>
-        </div>
-        <footer className="update-modal-actions">
-          <button type="button" className="btn btn--ghost" data-help="classic.listsReset" onClick={() => void resetLists()}>
-            Reset to defaults
-          </button>
-          <button type="button" className="btn btn--primary" onClick={onClose} autoFocus>
-            Done
-          </button>
-        </footer>
-      </div>
-    </div>
-  );
-}
-
-function ItemList({ title, hint, ids, onChange }: { title: string; hint: string; ids: string[]; onChange: (ids: string[]) => void }) {
-  const { lookup } = useGameData();
-  const [adding, setAdding] = useState(0);
-  const sorted = useMemo(
-    () => [...ids].sort((a, b) => (lookup(a, "Item")?.name ?? a).localeCompare(lookup(b, "Item")?.name ?? b)),
-    [ids, lookup],
-  );
-  return (
-    <section className="planner-list">
-      <h3>
-        {title} <span className="planner-hint">{ids.length}</span>
-      </h3>
-      <p className="sim-hint">{hint}</p>
-      <ItemPicker key={adding} onChange={(id) => (ids.includes(id) ? undefined : onChange([...ids, id]), setAdding((n) => n + 1))} />
-      <div className="planner-list-items">
-        {sorted.map((id) => {
-          const it = lookup(id, "Item");
-          return (
-            <span key={id} className="planner-list-item">
-              <ItemIcon icon={it?.icon} name={it?.name ?? id} size={16} />
-              {it?.name ?? id}
-              <button type="button" className="btn btn--ghost btn--small" title="Remove from the list" onClick={() => onChange(ids.filter((x) => x !== id))}>
-                ✕
-              </button>
-            </span>
-          );
-        })}
-      </div>
-    </section>
   );
 }
 
