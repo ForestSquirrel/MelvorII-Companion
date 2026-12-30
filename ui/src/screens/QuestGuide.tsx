@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { createContext, useContext, useRef, useState } from "react";
 import type { MouseEvent } from "react";
-import { Background, Controls, Position, ReactFlow } from "@xyflow/react";
+import { Background, Controls, MarkerType, Position, ReactFlow } from "@xyflow/react";
 import type { Edge, Node } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { api } from "../api/client";
@@ -57,7 +57,7 @@ function Branches({ nodes, pick }: { nodes: GuideNode[]; pick: PickTask }) {
   </ul>;
 }
 
-// Each task is an ordered tree. Allocate one row per leaf and centre the parent between its children.
+// Lay out each goal from its prerequisites on the left to the finished task on the right.
 function Graph({ task, pick }: { task: GuideTask; pick: PickTask }) {
   const nodes: Node[] = [];
   const edges: Edge[] = [];
@@ -67,19 +67,23 @@ function Graph({ task, pick }: { task: GuideTask; pick: PickTask }) {
     const method = node.type === "Item" && node.children.length === 1 && node.children[0].type === "Item"
       && node.children[0].id === node.id && node.children[0].status === "action" ? node.children[0] : undefined;
     const children = (method ?? node).children.map((child, i) => {
-      const target = id + "/" + i;
-      edges.push({ id: target, source: id, target, type: "smoothstep" });
-      return place(child, target, depth + 1);
+      const source = id + "/" + i;
+      edges.push({
+        id: source, source, target: id, type: "smoothstep",
+        style: { stroke: "var(--accent)", strokeWidth: 1.6 },
+        markerEnd: { type: MarkerType.ArrowClosed, color: "var(--accent)", width: 14, height: 14 },
+      });
+      return place(child, source, depth + 1);
     });
     const y = children.length ? (children[0] + children[children.length - 1]) / 2 : row++ * 106;
     nodes.push({
-      id, position: { x: depth * 252, y }, className: "guide-node",
+      id, position: { x: -depth * 270, y }, className: "guide-node",
       sourcePosition: Position.Right, targetPosition: Position.Left,
       data: { label: <>
         <Requirement node={node} pick={pick} />
         {method && <div className="guide-method">{method.label}</div>}
       </> },
-      type: !depth && children.length ? "input" : children.length ? "default" : "output",
+      type: !depth ? "output" : children.length ? "default" : "input",
     });
     return y;
   }
@@ -87,14 +91,18 @@ function Graph({ task, pick }: { task: GuideTask; pick: PickTask }) {
   return <div className="tree-canvas" data-help="quests.graph" ref={canvas}>
     <ReactFlow nodes={nodes} edges={edges} onInit={flow => {
       const area = canvas.current;
-      if (!area) return;
-      const width = Math.max(...nodes.map(n => n.position.x)) + 214;
+      if (!area || !nodes.length) return;
+      const start = nodes.reduce((a, b) => b.position.x < a.position.x ? b : a).position;
+      const width = 214 - start.x;
       const height = row * 106;
-      const zoom = Math.max(0.72, Math.min(1, (area.clientWidth - 32) / width, (area.clientHeight - 20) / height));
-      const root = nodes.find(n => n.id === "0")!;
+      const available = area.clientWidth - 68; // Leave room for zoom controls on the left.
+      const zoom = Math.max(0.72, Math.min(1, available / width, (area.clientHeight - 20) / height));
+      const top = (area.clientHeight - height * zoom) / 2;
       void flow.setViewport({
-        x: Math.max(16, (area.clientWidth - width * zoom) / 2),
-        y: area.clientHeight / 2 - Math.min(height / 2, root.position.y + 48) * zoom,
+        x: 52 + Math.max(0, (available - width * zoom) / 2) - start.x * zoom,
+        y: width * zoom > available && top < 10
+          ? Math.min(10, area.clientHeight / 2 - (start.y + 48) * zoom)
+          : Math.max(10, top),
         zoom,
       });
     }}

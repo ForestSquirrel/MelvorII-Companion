@@ -134,7 +134,7 @@
   "quests.earlier": {"screen": "quests", "tip": "Go to the earlier task that supplies this item."},
   "quests.itemDetail": {"screen": "quests", "tip": "Leave the guide and open the full item page, including its uses and acquisition tree."},
   "quests.view": {"screen": "quests", "tip": "Switch between the list and the graph for this task."},
-  "quests.graph": {"screen": "quests", "tip": "Follow each branch from left to right. Drag the background to move around and scroll to zoom."},
+  "quests.graph": {"screen": "quests", "tip": "Follow arrows from each prerequisite on the left to the task it unlocks on the right. Drag the background to move around and scroll to zoom."},
   "quests.hideDone": {"screen": "quests", "tip": "Hide quests you've completed."},
 
   "live.collections": {"screen": "live", "tip": "Your collections: pets, openables, masteries, astrology and auroras."},
