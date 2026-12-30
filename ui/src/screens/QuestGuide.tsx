@@ -1,39 +1,51 @@
 // SPDX-License-Identifier: MIT
-import { useRef, useState } from "react";
+import { createContext, useContext, useRef, useState } from "react";
+import type { MouseEvent } from "react";
 import { Background, Controls, Position, ReactFlow } from "@xyflow/react";
 import type { Edge, Node } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { api } from "../api/client";
 import type { GuideNode, GuideQuest, GuideTask, Quest } from "../api/types";
 import { ItemIcon } from "../components/ItemIcon";
+import { WaysPopup } from "../components/WaysPopup";
 import { useGameData } from "../data/GameDataContext";
 import { useNavigation } from "../data/Navigation";
 import { useFetch } from "../data/useFetch";
 import { formatNumber } from "../lib/format";
 
+const ShowSources = createContext<(id: string) => void>(() => {});
+
 type PickTask = (key: string) => void;
 
 function Requirement({ node, pick }: { node: GuideNode; pick: PickTask }) {
   const nav = useNavigation();
+  const showSources = useContext(ShowSources);
   const { id, type, from, current, target, status } = node;
-  const open = from ? () => pick(from)
-    : id && type === "Item" ? () => nav.openItem(id)
+  const open = id && type === "Item" ? (e: MouseEvent) => e.ctrlKey || e.metaKey ? nav.openItem(id) : showSources(id)
     : id && type === "Enemy" ? () => nav.openEnemy(id)
     : id && (type === "Dungeon" || type === "CombatArea") ? () => nav.openArea(id)
     : undefined;
   const progress = current != null && target != null && status !== "met" && !from
     ? type === "Skill" ? `Now ${formatNumber(current)}` : `${formatNumber(current)} / ${formatNumber(target)}`
     : undefined;
-  const tag = from ? "From earlier task" : status === "met" ? "✓ Met" : status === "planned" ? "From this task" : progress
+  const tag = status === "met" ? "✓ Met" : status === "planned" ? "From this task" : progress
     ?? (status === "unknown" ? "Check" : status === "needed" ? "Needed" : undefined);
   const label = <>
     {node.icon && <ItemIcon icon={node.icon} size={20} name={node.label} />}
     <span>{node.label}{open && <span className="guide-arrow"> ↗</span>}</span>
-    {tag && <small className={`guide-${status}`}>{tag}</small>}
+    {!from && tag && <small className={`guide-${status}`}>{tag}</small>}
   </>;
-  return open
-    ? <button className="guide-line nodrag" type="button" onClick={open} data-help="quests.source">{label}</button>
+  const line = open
+    ? <button className="guide-line nodrag" type="button" onClick={open} data-help="quests.source"
+        aria-haspopup={type === "Item" ? "dialog" : undefined}>{label}</button>
     : <div className="guide-line">{label}</div>;
+  if (!from) return line;
+  return <div className="guide-supplied">
+    {line}
+    <button className="guide-earlier nodrag" type="button" data-help="quests.earlier" onClick={() => pick(from)}>
+      From earlier task ↗
+    </button>
+  </div>;
 }
 
 function Branches({ nodes, pick }: { nodes: GuideNode[]; pick: PickTask }) {
@@ -105,11 +117,29 @@ function levelsFor(chain: GuideQuest[]) {
   return [...levels.values()];
 }
 
+// A later quest can reward a material needed now, even beyond the end of the displayed guide.
+function rewardNotes(quests: Quest[], currentId: string) {
+  const later = new Set([currentId]);
+  for (const id of later) {
+    for (const q of quests) {
+      if (q.requirements.some((r, i) => r.ref?.type === "Quest" && r.ref.id === id
+        && !r.or && !q.requirements[i + 1]?.or)) later.add(q.id);
+    }
+  }
+  const notes = new Map<string, string>();
+  for (const q of quests) {
+    if (q.state === "Claimed") notes.set(q.id, "Reward already claimed");
+    else if (later.has(q.id)) notes.set(q.id, "Reward after this task");
+  }
+  return notes;
+}
+
 export function QuestGuide({ quest, quests, focusStep, onBack }: { quest: Quest; quests: Quest[]; focusStep?: number; onBack: () => void }) {
   const { version } = useGameData();
   const guide = useFetch(() => api.questGuide(quest.id), `${quest.id}@${version}`);
   const [selected, setSelected] = useState<string>();
   const [graph, setGraph] = useState(false);
+  const [sources, setSources] = useState<string>();
   const chain = guide.value ?? [];
   const tasks = chain.flatMap(q => q.tasks.map(task => ({ q, task })));
   const active = tasks.find(t => t.task.key === selected)
@@ -159,11 +189,15 @@ export function QuestGuide({ quest, quests, focusStep, onBack }: { quest: Quest;
           {task.goals.length > 0 && <button className="btn btn--ghost" type="button" data-help="quests.view"
             onClick={() => setGraph(!graph)}>{graph ? "Show list" : "Show graph"}</button>}
         </div>
-        {task.goals.length === 0 ? <p className="empty-inline">Continue this step in the game.</p>
-          : graph ? <Graph key={task.key} task={task} pick={pick} />
-          : <div className="guide-list" key={task.key}><Branches nodes={task.goals} pick={pick} /></div>}
+        <ShowSources.Provider value={setSources}>
+          {task.goals.length === 0 ? <p className="empty-inline">Continue this step in the game.</p>
+            : graph ? <Graph key={task.key} task={task} pick={pick} />
+            : <div className="guide-list" key={task.key}><Branches nodes={task.goals} pick={pick} /></div>}
+        </ShowSources.Provider>
         <div className="guide-note">{quest.state === "Claimed" ? "Original tasks for reference." : "Base quantities for unfinished tasks."} Select an item to see all sources.</div>
       </section>
+      {sources && <WaysPopup itemId={sources} onClose={() => setSources(undefined)}
+        questRewards={rewardNotes(quests, active.q.id)} />}
     </div> : guide.value && <div className="guide-list">
       <h2>No remaining tasks</h2>
       <ol className="quest-steps">{quest.steps.map(step => <li key={step.id} className="quest-step">

@@ -4711,6 +4711,19 @@ button.guide-line { cursor: pointer; }
 .guide-met { color: var(--good); }
 .guide-needed { color: var(--warn); }
 .guide-planned { color: var(--accent); }
+.guide-supplied { display: flex; flex-wrap: wrap; align-items: center; }
+.guide-supplied > .guide-line { flex: 1; }
+.guide-earlier {
+  pointer-events: auto;
+  background: transparent;
+  border: 0;
+  padding: 5px 10px;
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--accent);
+  cursor: pointer;
+}
+.guide-earlier:hover { text-decoration: underline; }
 .guide-unknown { color: var(--text-muted); }
 .guide-note { border-top: 1px solid var(--border); color: var(--text-muted); font-size: 12px; padding: 11px 20px; }
 .quest-guide .react-flow__node.guide-node {
