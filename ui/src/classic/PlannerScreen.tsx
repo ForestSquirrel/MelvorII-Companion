@@ -3,7 +3,8 @@ import "./classic.css";
 import { FloatingPortal, autoUpdate, flip, offset, shift, size, useFloating } from "@floating-ui/react";
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
-import type { CalcRow, CalcSkill, ItemSummary, ClassicPlanGoal, PlanResult, PlanSource, PlanStep, PlanTrack, TrainSpot } from "../api/types";
+import { actionIcon } from "../api/icons";
+import type { CalcRow, CalcSkill, ClassicPlanGoal, PlanResult, PlanSource, PlanStep, PlanTrack, TrainSpot } from "../api/types";
 import { CandidateGear } from "../components/combat/CandidateGear";
 import { IconPicker, itemChoice } from "../components/IconPicker";
 import { enemyPickerOptions } from "../components/combat/enemyOptions";
@@ -36,20 +37,22 @@ import {
   setAlwaysBestLoadout,
   setFarming,
   ensureLists,
-  resetLists,
-  setLists,
   GOAL_COLORS,
   type PlanTab,
 } from "./planStore";
 import { formatHours, formatNumber } from "../lib/format";
 import { ProgressBar, Quantities } from "./PlannerCommon";
-import { goalTitle, LiveContext, n, pathIndex, planHours, stepFraction, stepIsNow, tabName, tabStats, trackNodes, type LiveInfo, type TabStats } from "./plannerLogic";
+import { goalTitle, LiveContext, n, pathIndex, planHours, qty, stepFraction, stepIsNow, tabName, tabStats, trackNodes, type LiveInfo, type TabStats } from "./plannerLogic";
 import { PlannerOverview } from "./PlannerOverview";
 import { indexTab, tabRoots } from "./plannerFlat";
 import { GoalSide, GoalSteps, PlanLedger, PlannerViewToggle, type OtherGoal } from "./PlannerSteps";
 import { usePlannerLayout, usePlannerView } from "./plannerLayout";
+import { ListsDialog } from "./ListsDialog";
+import { GoldSummary, SalePicker } from "./PlannerSales";
 import { GoalTree } from "./PlannerTree";
 import { AddGoalMenu, GoalDot, GoalTabs, PlanOptions, Popover } from "./PlannerTabs";
+import { ActionPicker, SkillPicker } from "../screens/PlannerPickers";
+import { GoalItemPicker } from "../components/PlannerItemPicker";
 import { Select } from "../components/Select";
 
 const COMBAT_SKILLS: [string, string][] = [
@@ -83,7 +86,7 @@ function useCalcRows(skill: string | undefined) {
 }
 
 /**
- * Planner: goals in tabs (each a level, an action N times, items, combat training, checklist lines — or a Mastery
+ * Planner: goals in tabs (each a level, an action count or GP target, items, combat training, checklist lines — or a Mastery
  * task's several targets), worked out on the host one after another (each starts from the levels and bank the previous
  * left). The Overview adds them all up; each goal's tab shows its steps, tree and materials. Goals come from here or
  * from "+ Plan" on other tabs (Mastery tasks, calculator rows, items, training spots).
@@ -113,8 +116,9 @@ export function PlannerScreen({
     result && progress.value
       ? {
           xp: progress.value.xp,
+          wallet: progress.value.wallet,
           bank: (id) => lookup(id, "Item")?.owned ?? 0,
-          startBank: result.startBank ?? {},
+          startBank: result.baseline?.bank ?? result.startBank ?? {},
           action: status.activeAction,
           skillName: status.activeSkill,
           track:
@@ -125,16 +129,21 @@ export function PlannerScreen({
       : undefined;
   const skills = useFetch(hostConnected ? () => api.calcSkills() : null, `skills|${version}`);
   const goals = activeGoals(plan.goals, plan.meta);
-  const key = planKey(goals, plan.alwaysBestLoadout, plan.whitelist, plan.blacklist, plan.overnight, plan.fightSupplies, plan.farming, plan.mergeShared, plan.loadout);
+  const key = planKey(goals, plan.alwaysBestLoadout, plan.whitelist, plan.blacklist, plan.overnight, plan.fightSupplies, plan.farming, plan.mergeShared, plan.loadout, plan.sellByDefault);
   const [confirmBest, setConfirmBest] = useState(false);
   const [listsOpen, setListsOpen] = useState(false);
   const [farmOpen, setFarmOpen] = useState(false);
+  // Only the newly mounted target starts open. Revisiting its tab should not reopen it.
+  const [newTarget, setNewTarget] = useState<string>();
+  useEffect(() => {
+    if (newTarget) setNewTarget(undefined);
+  }, [newTarget]);
   useEffect(() => {
     if (hostConnected) void ensureLists();
   }, [hostConnected]);
   const stale = plan.computedFor !== key;
   const running = !!plan.status && !plan.status.finished;
-  const drift = !stale && result && live ? planDrift(result, live.xp) : [];
+  const drift = result && live ? planDrift(result, live.xp) : [];
 
   // Recompute shortly after the goals change (a running job is replaced). The latest version is read when it fires.
   const versionRef = useRef(version);
@@ -152,8 +161,8 @@ export function PlannerScreen({
 
   const tabs = useMemo(() => planTabs(plan.goals, plan.meta), [plan.goals, plan.meta]);
   const steps = useMemo(() => new Map((plan.result?.steps ?? []).map((s) => [s.goalId, s])), [plan.result]);
-  const shownLive = stale ? undefined : live;
-  const stats = new Map<string, TabStats>(tabs.map((t) => [t.id, tabStats(t, steps, shownLive)]));
+  // Keep the last complete result and its progress together while the next plan runs.
+  const stats = new Map<string, TabStats>(tabs.map((t) => [t.id, tabStats(t, steps, live)]));
 
   if (!hostConnected) {
     return (
@@ -200,12 +209,12 @@ export function PlannerScreen({
         </div>
         <div className="planner-header-actions">
           <PlanOptions onBest={() => setConfirmBest(true)} onLists={() => setListsOpen(true)} onFarming={() => setFarmOpen(true)} />
-          <AddGoalMenu skills={skills.value ?? []} data-help="classic.add" />
+          <AddGoalMenu skills={skills.value ?? []} onCreate={setNewTarget} data-help="classic.add" />
         </div>
       </header>
       {tabs.length ? <GoalTabs tabs={tabs} stats={stats} skills={skills.value ?? []} /> : null}
       <div className="planner-scroll">
-        {drift.length && !running ? (
+        {drift.length ? (
           <div className="planner-savechanged" data-help="classic.refresh">
             Your progress differs from the plan: {drift.join("; ")}.
             <button type="button" className="btn btn--ghost btn--small" onClick={() => void computePlan(version)}>
@@ -242,15 +251,17 @@ export function PlannerScreen({
             </a>
           </div>
         ) : (
-          <LiveContext.Provider value={shownLive}>
+          <LiveContext.Provider value={live}>
             {current ? (
               <GoalTabView
                 key={current.id}
                 tab={current}
+                newTarget={newTarget}
+                onCreate={setNewTarget}
                 tabs={tabs}
                 stats={stats.get(current.id)}
                 steps={steps}
-                result={stale ? undefined : plan.result}
+                result={result}
                 skills={skills.value ?? []}
                 onOpenCalc={onOpenCalc}
               />
@@ -287,6 +298,7 @@ function leftAfter(tabs: PlanTab[], steps: Map<string, PlanStep>, startBank: Rec
   const walk = (s: PlanStep) => {
     for (const q of s.produced) bank.set(q.item.id, (bank.get(q.item.id) ?? 0) + q.quantity);
     for (const q of s.consumed) bank.set(q.item.id, (bank.get(q.item.id) ?? 0) - q.quantity);
+    for (const sale of s.sales ?? []) bank.set(sale.item, (bank.get(sale.item) ?? 0) - sale.sold - sale.stock);
     s.children.forEach(walk);
   };
   for (const t of tabs) {
@@ -300,6 +312,8 @@ function leftAfter(tabs: PlanTab[], steps: Map<string, PlanStep>, startBank: Rec
 /** One goal's tab: its name and progress, targets, view switch (Steps / Tree / Materials) and the view. */
 function GoalTabView({
   tab,
+  newTarget,
+  onCreate,
   tabs,
   stats,
   steps,
@@ -308,6 +322,8 @@ function GoalTabView({
   onOpenCalc,
 }: {
   tab: PlanTab;
+  newTarget?: string;
+  onCreate: (id: string) => void;
   /** Every tab, in plan order. */
   tabs: PlanTab[];
   stats?: TabStats;
@@ -436,8 +452,11 @@ function GoalTabView({
         <button type="button" className="btn btn--ghost btn--small" data-help="classic.dismissExport"
           aria-label="Dismiss" onClick={() => setCopy(undefined)}>×</button>
       </div>}
-      <TargetStrip tab={tab} steps={steps} skills={skills} live={live} done={done} />
+      <TargetStrip tab={tab} steps={steps} skills={skills} live={live} done={done} newTarget={newTarget} onCreate={onCreate} />
       {done ? null : <GoalSettings tab={tab} />}
+      {roots.map(step => step.gold && (view !== "tree" || step.gold.target) ? (
+        <GoldSummary key={step.goalId} step={step} live={live} />
+      ) : null)}
 
       {done ? null : view === "materials" ? (
         roots.length ? (
@@ -516,12 +535,16 @@ function GoalSettings({ tab }: { tab: PlanTab }) {
 /** The goal's targets as cards (what each asks for, how far the save is); a card opens its editor. */
 function TargetStrip({
   tab,
+  newTarget,
+  onCreate,
   steps,
   skills,
   live,
   done,
 }: {
   tab: PlanTab;
+  newTarget?: string;
+  onCreate: (id: string) => void;
   steps: Map<string, PlanStep>;
   skills: CalcSkill[];
   live?: LiveInfo;
@@ -531,12 +554,19 @@ function TargetStrip({
   return (
     <div className="planner-targets" data-help="classic.targets">
       {tab.goals.map((g, gi) => {
-        const step = steps.get(g.id);
+        const previous = steps.get(g.id);
+        // A new activity must not offer the previous activity's sale controls while its rows load.
+        const step = g.kind === "action" && previous && (previous.skill !== g.skill ||
+          (g.rowId && previous.rowId !== g.rowId)) ? undefined : previous;
         const fraction = step && live ? stepFraction(step, g, live) : undefined;
         const now = !!step && !!live && stepIsNow(step, live, g.spot);
         const item = g.kind === "item" && g.item ? lookup(g.item, "Item") : undefined;
         const have = item ? (live?.bank(item.id) ?? item.owned ?? 0) : undefined;
-        const level = g.kind === "level" ? skills.find((s) => s.key === g.skill)?.level : undefined;
+        const skill = skills.find(s => s.key === g.skill);
+        const level = g.kind === "level" ? skill?.level : undefined;
+        const rowIcon = step?.segments[0]?.row.icon;
+        const icon = g.kind === "action" ? actionIcon(rowIcon, step?.produced ?? []) ?? skill?.icon
+          : item?.icon ?? rowIcon ?? step?.combat?.enemy.icon ?? step?.enemy?.icon;
         const sub =
           g.kind === "note"
             ? "checklist"
@@ -553,6 +583,7 @@ function TargetStrip({
         return (
           <Popover
             key={g.id}
+            defaultOpen={g.id === newTarget}
             className={`planner-target${stuck ? " is-stuck" : ""}${now ? " is-now" : ""}`}
             align="left"
             panelClass="planner-target-edit"
@@ -560,7 +591,7 @@ function TargetStrip({
             label={
               <>
                 <span className="planner-step-icon" aria-hidden="true">
-                  <ItemIcon icon={item?.icon ?? step?.segments[0]?.row.icon ?? step?.combat?.enemy.icon ?? step?.enemy?.icon} name={goalTitle(g, skills, lookup)} size={22} />
+                  <ItemIcon icon={icon} name={goalTitle(g, skills, lookup)} size={22} />
                 </span>
                 <span className="planner-target-text">
                   <span className="planner-target-title">{goalTitle(g, skills, lookup)}</span>
@@ -586,6 +617,8 @@ function TargetStrip({
                     <GoalEditor goal={g} skills={skills} />
                   </div>
                 </div>
+                {g.kind === "action" && step?.sales?.length ? <SalePicker step={step} preview /> : null}
+                {g.goldTarget && step?.gold ? <GoldSummary step={step} live={live} /> : null}
                 {g.label && g.kind !== "note" ? <div className="planner-goal-label">{g.label}</div> : null}
                 {g.kind === "combat" && (step?.combat ?? g.spot) ? <CombatSpotView spot={(step?.combat ?? g.spot)!} searched={!!step?.combat} /> : null}
                 <div className="planner-target-actions">
@@ -618,7 +651,7 @@ function TargetStrip({
           </Popover>
         );
       })}
-      {!done ? <AddGoalMenu skills={skills} tab={tab.id} label="+ Add target" className="planner-target planner-target--add" align="left" data-help="classic.addTarget" /> : null}
+      {!done ? <AddGoalMenu skills={skills} tab={tab.id} onCreate={onCreate} label="+ Add target" className="planner-target planner-target--add" align="left" data-help="classic.addTarget" /> : null}
     </div>
   );
 }
@@ -632,19 +665,6 @@ const KIND_LABEL: Record<ClassicPlanGoal["kind"], string> = {
   technique: "Technique",
   note: "Checklist",
 };
-
-function SkillSelect({ skills, value, onChange }: { skills: CalcSkill[]; value?: string; onChange: (key: string) => void }) {
-  return (
-    <Select value={value ?? ""} onChange={(v) => onChange(v)}>
-      {value ? null : <option value="">Skill…</option>}
-      {skills.map((s) => (
-        <option key={s.key} value={s.key}>
-          {s.name} ({s.level})
-        </option>
-      ))}
-    </Select>
-  );
-}
 
 /** Delay before a typed number applies (each change re-plans, so not on every keystroke). */
 const NUMBER_APPLY_MS = 700;
@@ -714,7 +734,9 @@ function GoalEditor({ goal, skills }: { goal: ClassicPlanGoal; skills: CalcSkill
     case "level":
       return (
         <>
-          <SkillSelect skills={skills} value={goal.skill} onChange={(skill) => set({ skill, rows: [] })} />
+          <div className="planner-skill-field" data-help="classic.skill">
+            <SkillPicker skills={skills} value={goal.skill} onChange={(skill) => set({ skill, rows: [] })} />
+          </div>
           <span>to level</span>
           <NumberInput value={goal.target} max={120} onChange={(target) => set({ target })} width={52} />
           <Select value={goal.method ?? "fastest"} data-help="classic.method" onChange={(v) => set({ method: v as ClassicPlanGoal["method"] })}>
@@ -722,31 +744,51 @@ function GoalEditor({ goal, skills }: { goal: ClassicPlanGoal; skills: CalcSkill
             <option value="fastest">fastest XP/h (inputs free)</option>
             <option value="chosen">with chosen actions</option>
           </Select>
-          {goal.method === "chosen" && goal.skill ? <RowPicker skill={goal.skill} selected={goal.rows ?? []} onChange={(rows) => set({ rows })} /> : null}
+          {goal.method === "chosen" && goal.skill ? <RowPicker key={goal.skill} skill={goal.skill} selected={goal.rows ?? []} onChange={(rows) => set({ rows })} /> : null}
           <CountBank goal={goal} set={set} title="Off: from scratch, every input made (your bank is ignored). On: inputs the bank holds are used first and cost nothing when actions are compared" />
         </>
       );
     case "action":
       return (
         <>
-          <SkillSelect skills={skills} value={goal.skill} onChange={(skill) => set({ skill, rowId: undefined, rowName: undefined, rows: undefined })} />
+          <div className="planner-skill-field" data-help="classic.skill">
+            <SkillPicker skills={skills} value={goal.skill} onChange={(skill) => set({ skill, rowId: undefined, rowName: undefined, rows: undefined })} />
+          </div>
           {goal.skill && !goal.rowId && goal.rows?.length ? (
             <>
               <span>any of</span>
-              <RowPicker skill={goal.skill} selected={goal.rows} onChange={(rows) => set({ rows })} />
+              <RowPicker key={goal.skill} skill={goal.skill} selected={goal.rows} onChange={(rows) => set({ rows })} />
             </>
           ) : goal.skill ? (
-            <RowSelect skill={goal.skill} value={goal.rowId} onChange={(r) => set({ rowId: r.id, rowName: r.name, rows: undefined })} />
+            <RowSelect key={goal.skill} skill={goal.skill} value={goal.rowId} name={goal.rowName} onChange={(r) => set({ rowId: r.id, rowName: r.name, rows: undefined })} />
           ) : null}
-          <span>×</span>
-          <NumberInput value={goal.count} onChange={(count) => set({ count })} />
-          <CountBank goal={goal} set={set} title="Off: from scratch, every input made (your bank is ignored). On: inputs the bank holds are used first" />
+          <div className="classic-action-target">
+            <div className="segmented" data-help="classic.actionMode" role="group" aria-label="Stop after">
+              {[false, true].map(gp => (
+                <button type="button" key={String(gp)} aria-pressed={gp === (goal.goldTarget !== undefined)}
+                  className={gp === (goal.goldTarget !== undefined) ? "segmented-btn segmented-btn--active" : "segmented-btn"}
+                  onClick={() => set({ goldTarget: gp ? goal.goldTarget ?? 50000 : undefined })}>
+                  {gp ? "Until I earn N GP" : "N times"}
+                </button>
+              ))}
+            </div>
+            {goal.goldTarget !== undefined ? (
+              <label className="classic-gp-input" data-help="classic.goldTarget">
+                <NumberInput key="gold" value={goal.goldTarget} width={90} onChange={goldTarget => set({ goldTarget })} /> GP
+              </label>
+            ) : <NumberInput key="actions" value={goal.count} onChange={(count) => set({ count })} />}
+            <CountBank goal={goal} set={set} title={goal.goldTarget !== undefined
+              ? "Count your GP balance, eligible bank stock and inputs. Turn off to earn the full amount from scratch."
+              : "Off: from scratch, every input made (your bank is ignored). On: inputs the bank holds are used first"} />
+          </div>
         </>
       );
     case "item":
       return (
         <>
-          <ItemPicker value={goal.item} onChange={(item) => set({ item })} />
+          <div className="planner-item-field" data-help="classic.item">
+            <GoalItemPicker value={goal.item} onChange={item => set({ item })} />
+          </div>
           <span>×</span>
           <NumberInput value={goal.quantity} onChange={(quantity) => set({ quantity })} />
           <CountBank goal={goal} set={set} title="Off: from scratch, the item and its inputs all made (your bank is ignored)" />
@@ -879,20 +921,14 @@ function TechniqueSelect({ value, onChange }: { value?: string; onChange: (id: s
   );
 }
 
-function RowSelect({ skill, value, onChange }: { skill: string; value?: string; onChange: (row: CalcRow) => void }) {
+function RowSelect({ skill, value, name, onChange }: {
+  skill: string; value?: string; name?: string; onChange: (row: CalcRow) => void;
+}) {
   const rows = useCalcRows(skill);
-  const list = rows.value ?? [];
-  return (
-    <Select value={value ?? ""} onChange={(v) => list.find((r) => r.id === v) && onChange(list.find((r) => r.id === v)!)}>
-      {value ? null : <option value="">{rows.loading ? "Loading…" : "Action…"}</option>}
-      {value && !list.some((r) => r.id === value) ? <option value={value}>{value}</option> : null}
-      {list.map((r) => (
-        <option key={r.id} value={r.id}>
-          {r.name} (lv {r.levelRequired}){r.unlocked ? "" : " — locked"}
-        </option>
-      ))}
-    </Select>
-  );
+  return <div className="planner-action-field" data-help="classic.action">
+    <ActionPicker rows={rows.value ?? []} loading={rows.loading} value={value} fallback={name ?? value} onPick={onChange} />
+    {rows.error && <span className="planner-error" role="alert">{rows.error}</span>}
+  </div>;
 }
 
 function RowPicker({ skill, selected, onChange }: { skill: string; selected: string[]; onChange: (rows: string[]) => void }) {
@@ -957,96 +993,6 @@ function RowPicker({ skill, selected, onChange }: { skill: string; selected: str
   );
 }
 
-function ItemPicker({ value, onChange }: { value?: string; onChange: (id: string) => void }) {
-  const { items, lookup } = useGameData();
-  const current = value ? lookup(value, "Item") : undefined;
-  const [q, setQ] = useState("");
-  const [open, setOpen] = useState(!value);
-  const matches = useMemo(() => rankItems(items, q), [items, q]);
-  // The results float above everything (a portal), so a popover or panel around the picker doesn't clip them.
-  const { refs, floatingStyles } = useFloating({
-    placement: "bottom-start",
-    strategy: "fixed",
-    whileElementsMounted: autoUpdate,
-    middleware: [
-      offset(4),
-      flip({ padding: 8 }),
-      shift({ padding: 8 }),
-      size({
-        padding: 8,
-        apply({ availableHeight, elements }) {
-          elements.floating.style.maxHeight = `${Math.max(160, Math.min(320, availableHeight))}px`;
-        },
-      }),
-    ],
-  });
-  if (!open && current)
-    return (
-      <button type="button" className="btn btn--small planner-item-current" title="Change the item" onClick={() => setOpen(true)}>
-        <ItemIcon icon={current.icon} name={current.name} size={16} />
-        {current.name}
-      </button>
-    );
-  return (
-    <span className="planner-itempicker">
-      <input
-        ref={refs.setReference}
-        autoFocus
-        placeholder="Item…"
-        value={q}
-        onChange={(e) => setQ(e.target.value)}
-        onBlur={() => window.setTimeout(() => current && setOpen(false), 150)}
-      />
-      {matches.list.length ? (
-        <FloatingPortal>
-          <div className="planner-itempicker-pop planner-itempicker-pop--floating" ref={refs.setFloating} style={floatingStyles} data-popover-keep>
-            {matches.list.map((i) => (
-              <button
-                key={i.id}
-                type="button"
-                className="planner-itempicker-row"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
-                  onChange(i.id);
-                  setQ("");
-                  setOpen(false);
-                }}
-              >
-                <ItemIcon icon={i.icon} name={i.name} size={16} />
-                {i.name}
-                {i.owned ? <span className="planner-hint">{formatNumber(i.owned)} owned</span> : null}
-              </button>
-            ))}
-            {matches.more > 0 ? <div className="planner-hint planner-itempicker-more">{matches.more} more — keep typing</div> : null}
-          </div>
-        </FloatingPortal>
-      ) : null}
-    </span>
-  );
-}
-
-const PICKER_MAX = 200;
-
-/**
- * Items whose name contains every word typed, best first: the whole name starts with the text, then a word starts with
- * it, then anywhere; then by name. At most PICKER_MAX shown (the rest counted).
- */
-function rankItems(items: ItemSummary[], q: string): { list: ItemSummary[]; more: number } {
-  const s = q.trim().toLowerCase();
-  if (!s) return { list: [], more: 0 };
-  const words = s.split(/\s+/);
-  const scored: { item: ItemSummary; rank: number }[] = [];
-  for (const i of items) {
-    if (i.type !== "Item") continue;
-    const name = i.name.toLowerCase();
-    if (!words.every((w) => name.includes(w))) continue;
-    const rank = name.startsWith(s) ? 0 : name.split(/[\s(-]+/).some((w) => w.startsWith(words[0])) ? 1 : 2;
-    scored.push({ item: i, rank });
-  }
-  scored.sort((a, b) => a.rank - b.rank || a.item.name.localeCompare(b.item.name));
-  return { list: scored.slice(0, PICKER_MAX).map((x) => x.item), more: Math.max(0, scored.length - PICKER_MAX) };
-}
-
 // ---- step results -----------------------------------------------------------------------------------------------
 
 function StepView({
@@ -1094,6 +1040,8 @@ function StepView({
           ))}
         </div>
       ) : null}
+      {step.sales?.length ? <SalePicker step={step} /> : null}
+      {flat && step.gold && !step.gold.target ? <GoldSummary step={step} /> : null}
       {step.segments.length ? (
         <table className="planner-table planner-segments">
           <tbody>
@@ -1118,7 +1066,7 @@ function StepView({
                   ) : null}
                   {s.reason ? <div className="planner-stretch-why">{s.reason}</div> : null}
                 </td>
-                <td className="num">{n(s.actions)} actions</td>
+                <td className="num">{step.gold?.target ? qty(s.actions) : n(s.actions)} actions</td>
                 <td className="num">{n(s.xpPerHour)} XP/h</td>
                 <td className="num">{formatHours(s.hours)}</td>
               </tr>
@@ -1145,15 +1093,15 @@ function StepView({
         </div>
       ) : null}
       {step.currencies?.length ? (
-        <div className="planner-line" data-help="classic.currencies" title="Shop purchases: GP is taken as free">
+        <div className="planner-line" data-help="classic.currencies" title="Shop purchases reduce estimated GP earnings">
           <span className="planner-line-k">Costs</span>
           <Quantities list={step.currencies} />
         </div>
       ) : null}
-      {step.produced.length ? (
+      {step.produced.some(q => !step.sales?.some(s => s.item === q.item.id)) ? (
         <div className="planner-line">
           <span className="planner-line-k">Makes</span>
-          <Quantities list={step.produced} />
+          <Quantities list={step.produced.filter(q => !step.sales?.some(s => s.item === q.item.id))} />
         </div>
       ) : null}
       {step.missing.length ? (
@@ -1309,84 +1257,6 @@ function FarmingDialog({ onClose }: { onClose: () => void }) {
         </footer>
       </div>
     </div>
-  );
-}
-
-function ListsDialog({ onClose }: { onClose: () => void }) {
-  const { whitelist, blacklist } = usePlan();
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-  return (
-    <div className="modal-backdrop" onMouseDown={onClose}>
-      <div className="modal planner-lists" role="dialog" aria-modal="true" aria-labelledby="planner-lists-title" onMouseDown={(e) => e.stopPropagation()}>
-        <header className="modal-head">
-          <h2 className="panel-title" id="planner-lists-title">
-            Item lists
-          </h2>
-        </header>
-        <div className="modal-body planner-lists-body">
-          <div data-help="classic.whitelist">
-          <ItemList
-            title="Whitelist — free"
-            hint="Always available, as many as needed: never made, bought or taken from your bank. Default: empty (Farming produce comes from your plots, alongside the plan)."
-            ids={whitelist}
-            onChange={(ids) => setLists({ whitelist: ids })}
-          />
-          </div>
-          <div data-help="classic.blacklist">
-          <ItemList
-            title="Blacklist — ignored"
-            hint="The planner acts as if these don't exist: actions that spend one, or make one as their main product, are never used. Default: the pickaxes that come from geodes."
-            ids={blacklist}
-            onChange={(ids) => setLists({ blacklist: ids })}
-          />
-          </div>
-        </div>
-        <footer className="update-modal-actions">
-          <button type="button" className="btn btn--ghost" data-help="classic.listsReset" onClick={() => void resetLists()}>
-            Reset to defaults
-          </button>
-          <button type="button" className="btn btn--primary" onClick={onClose} autoFocus>
-            Done
-          </button>
-        </footer>
-      </div>
-    </div>
-  );
-}
-
-function ItemList({ title, hint, ids, onChange }: { title: string; hint: string; ids: string[]; onChange: (ids: string[]) => void }) {
-  const { lookup } = useGameData();
-  const [adding, setAdding] = useState(0);
-  const sorted = useMemo(
-    () => [...ids].sort((a, b) => (lookup(a, "Item")?.name ?? a).localeCompare(lookup(b, "Item")?.name ?? b)),
-    [ids, lookup],
-  );
-  return (
-    <section className="planner-list">
-      <h3>
-        {title} <span className="planner-hint">{ids.length}</span>
-      </h3>
-      <p className="sim-hint">{hint}</p>
-      <ItemPicker key={adding} onChange={(id) => (ids.includes(id) ? undefined : onChange([...ids, id]), setAdding((n) => n + 1))} />
-      <div className="planner-list-items">
-        {sorted.map((id) => {
-          const it = lookup(id, "Item");
-          return (
-            <span key={id} className="planner-list-item">
-              <ItemIcon icon={it?.icon} name={it?.name ?? id} size={16} />
-              {it?.name ?? id}
-              <button type="button" className="btn btn--ghost btn--small" title="Remove from the list" onClick={() => onChange(ids.filter((x) => x !== id))}>
-                ✕
-              </button>
-            </span>
-          );
-        })}
-      </div>
-    </section>
   );
 }
 

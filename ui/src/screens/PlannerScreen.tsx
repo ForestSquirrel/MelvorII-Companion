@@ -8,7 +8,7 @@ import type { CalcRow, CalcSkill, JobStatus, PlanGoal, PlanQuantity, TrainSpot, 
 import { CandidateGear } from "../components/combat/CandidateGear";
 import { IconPicker } from "../components/IconPicker";
 import { enemyPickerOptions } from "../components/combat/enemyOptions";
-import { ItemList, ItemPicker } from "../components/PlannerItemPicker";
+import { ItemList, GoalItemPicker } from "../components/PlannerItemPicker";
 import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { Select } from "../components/Select";
@@ -852,7 +852,9 @@ function GoalEditor({ goal, skills, set }: { goal: PlanGoal; skills: CalcSkill[]
     case "item":
       return (
         <>
-          <ItemPicker value={goal.item} onChange={(item) => set({ item })} />
+          <div className="planner-item-field" data-help="planner.item">
+            <GoalItemPicker value={goal.item} onChange={item => set({ item })} />
+          </div>
           <span>×</span>
           <NumberInput value={goal.quantity} onChange={(quantity) => set({ quantity })} />
           {goal.kind === "item" && <CountBank goal={goal} set={set} title="Off: from scratch, the item and its inputs all made (your bank is ignored)" />}

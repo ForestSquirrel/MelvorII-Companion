@@ -1,18 +1,38 @@
 // SPDX-License-Identifier: MIT
 import { FloatingPortal, autoUpdate, flip, offset, shift, size, useFloating } from "@floating-ui/react";
-import { useMemo, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import type { ItemSummary } from "../api/types";
 import { useGameData } from "../data/GameDataContext";
 import { formatNumber } from "../lib/format";
 import { ItemIcon } from "./ItemIcon";
+import { IconPicker, type IconOption } from "./IconPicker";
 
-export function ItemPicker({ value, onChange, label = "Find an item", autoFocus = true }: {
-  value?: string; onChange: (id: string) => void; label?: string; autoFocus?: boolean;
+function itemOption(item: ItemSummary): IconOption {
+  return {
+    id: item.id, name: item.name, icon: item.icon,
+    sub: item.owned === undefined ? undefined : `${formatNumber(item.owned)} in bank`,
+  };
+}
+
+/** Goal editors can browse the entire catalogue, including items the player hasn't found. */
+export function GoalItemPicker({ value, onChange, label = "Item" }: {
+  value?: string; onChange: (id: string) => void; label?: string;
 }) {
-  const { items, lookup } = useGameData();
-  const current = value ? lookup(value, "Item") : undefined;
+  const { items, loading } = useGameData();
+  const options = useMemo(() => items.filter(i => i.type === "Item").map(itemOption)
+    .sort((a, b) => a.name.localeCompare(b.name)), [items]);
+  const search = useCallback((query: string) => rankItems(items, query).map(itemOption), [items]);
+  return <IconPicker portal searchable={search} pageSize={60} label={label} options={options} value={value}
+    disabled={!options.length} placeholder={value ?? (loading ? "Loading…" : "Choose an item")}
+    onChange={id => { if (id && id !== value) onChange(id); }} />;
+}
+
+/** Beta item lists keep their quick-entry field for repeated additions. */
+function AddListItem({ onChange, label, autoFocus }: {
+  onChange: (id: string) => void; label: string; autoFocus: boolean;
+}) {
+  const { items } = useGameData();
   const [q, setQ] = useState("");
-  const [open, setOpen] = useState(!value);
   const matches = useMemo(() => rankItems(items, q), [items, q]);
   // The results float above everything (a portal), so a popover or panel around the picker doesn't clip them.
   const { refs, floatingStyles } = useFloating({
@@ -31,13 +51,6 @@ export function ItemPicker({ value, onChange, label = "Find an item", autoFocus 
       }),
     ],
   });
-  if (!open && current)
-    return (
-      <button type="button" className="btn btn--small planner-item-current" title="Change the item" onClick={() => setOpen(true)}>
-        <ItemIcon icon={current.icon} name={current.name} size={16} />
-        {current.name}
-      </button>
-    );
   return (
     <span className="planner-itempicker">
       <input
@@ -50,20 +63,17 @@ export function ItemPicker({ value, onChange, label = "Find an item", autoFocus 
         onKeyDown={(e) => {
           if (e.key === "Escape") {
             setQ("");
-            if (current) setOpen(false);
-          } else if (e.key === "Enter" && matches.list[0]) {
+          } else if (e.key === "Enter" && matches[0]) {
             e.preventDefault();
-            onChange(matches.list[0].id);
+            onChange(matches[0].id);
             setQ("");
-            setOpen(false);
           }
         }}
-        onBlur={() => window.setTimeout(() => current && setOpen(false), 150)}
       />
-      {matches.list.length ? (
+      {matches.length ? (
         <FloatingPortal>
           <div className="planner-itempicker-pop planner-itempicker-pop--floating" ref={refs.setFloating} style={floatingStyles} data-popover-keep>
-            {matches.list.map((i) => (
+            {matches.slice(0, PICKER_MAX).map((i) => (
               <button
                 key={i.id}
                 type="button"
@@ -72,7 +82,6 @@ export function ItemPicker({ value, onChange, label = "Find an item", autoFocus 
                 onClick={() => {
                   onChange(i.id);
                   setQ("");
-                  setOpen(false);
                 }}
               >
                 <ItemIcon icon={i.icon} name={i.name} size={16} />
@@ -80,7 +89,7 @@ export function ItemPicker({ value, onChange, label = "Find an item", autoFocus 
                 {i.owned ? <span className="planner-hint">{formatNumber(i.owned)} owned</span> : null}
               </button>
             ))}
-            {matches.more > 0 ? <div className="planner-hint planner-itempicker-more">{matches.more} more — keep typing</div> : null}
+            {matches.length > PICKER_MAX ? <div className="planner-hint planner-itempicker-more">{matches.length - PICKER_MAX} more — keep typing</div> : null}
           </div>
         </FloatingPortal>
       ) : null}
@@ -92,11 +101,11 @@ const PICKER_MAX = 200;
 
 /**
  * Items whose name contains every word typed, best first: the whole name starts with the text, then a word starts with
- * it, then anywhere; then by name. At most PICKER_MAX shown (the rest counted).
+ * it, then anywhere, then by name.
  */
-function rankItems(items: ItemSummary[], q: string): { list: ItemSummary[]; more: number } {
+function rankItems(items: ItemSummary[], q: string): ItemSummary[] {
   const s = q.trim().toLowerCase();
-  if (!s) return { list: [], more: 0 };
+  if (!s) return [];
   const words = s.split(/\s+/);
   const scored: { item: ItemSummary; rank: number }[] = [];
   for (const i of items) {
@@ -107,7 +116,7 @@ function rankItems(items: ItemSummary[], q: string): { list: ItemSummary[]; more
     scored.push({ item: i, rank });
   }
   scored.sort((a, b) => a.rank - b.rank || a.item.name.localeCompare(b.item.name));
-  return { list: scored.slice(0, PICKER_MAX).map((x) => x.item), more: Math.max(0, scored.length - PICKER_MAX) };
+  return scored.map(x => x.item);
 }
 
 export function ItemList({ title, hint, ids, onChange, renderAmount }: {
@@ -126,7 +135,10 @@ export function ItemList({ title, hint, ids, onChange, renderAmount }: {
         {title} <span className="planner-hint">{ids.length}</span>
       </h3>
       <p className="sim-hint">{hint}</p>
-      <ItemPicker key={adding} label={`Add to ${title}`} autoFocus={adding > 0} onChange={(id) => (ids.includes(id) ? undefined : onChange([...ids, id]), setAdding((n) => n + 1))} />
+      <AddListItem key={adding} label={`Add to ${title}`} autoFocus={adding > 0} onChange={id => {
+        if (!ids.includes(id)) onChange([...ids, id]);
+        setAdding(n => n + 1);
+      }} />
       <div className="planner-list-items">
         {sorted.map((id) => {
           const it = lookup(id, "Item");

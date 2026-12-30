@@ -5,6 +5,7 @@ import type { ItemSummary } from "../api/types";
 import { ItemIcon } from "../components/ItemIcon";
 import { ItemTooltipCard } from "../components/ItemTooltipCard";
 import { RichTooltip } from "../components/RichTooltip";
+import { NO_SOURCE, sourcesOf } from "../lib/itemSources";
 import { formatNumber, formatOwned } from "../lib/format";
 import { useGameData } from "../data/GameDataContext";
 import { AdvancedPanel } from "./items/AdvancedPanel";
@@ -35,14 +36,6 @@ export interface ItemsScreenProps {
 }
 
 type ListRow = { kind: "header"; group: string; count: number } | { kind: "items"; items: ItemSummary[] };
-
-const NO_SOURCE = "No known source";
-
-/** Where an item is obtained (host-computed); mock items fall back to their category. */
-function sourcesOf(item: ItemSummary): string[] {
-  if (item.obtainedFrom) return item.obtainedFrom.length > 0 ? item.obtainedFrom : [NO_SOURCE];
-  return [item.category];
-}
 
 const SPECIAL_ICONS: Record<string, string> = {
   Upgrades: "Assets/Icons/upgrade.png",

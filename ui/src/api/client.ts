@@ -174,10 +174,11 @@ export const api = {
     farming: PlanFarming = {},
     mergeShared = false,
     loadout?: PlanLoadout,
+    sellByDefault: string[] = [],
   ) =>
     request<JobStatus<PlanResult>>("/api/plan", {
       method: "POST",
-      body: JSON.stringify({ goals, alwaysBestLoadout, whitelist, blacklist, overnight, fightSupplies, farming, mergeShared, loadout }),
+      body: JSON.stringify({ goals, alwaysBestLoadout, whitelist, blacklist, overnight, fightSupplies, farming, mergeShared, loadout, sellByDefault }),
     }),
   planStatus: (id: string) => request<JobStatus<PlanResult>>(`/api/plan/${encodeURIComponent(id)}`),
   planCancel: (id: string) => request<void>(`/api/plan/${encodeURIComponent(id)}`, { method: "DELETE" }),

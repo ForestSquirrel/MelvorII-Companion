@@ -37,6 +37,7 @@ export interface PlanState {
   whitelist: string[];
   /** Item ids the planner treats as nonexistent (default: the pickaxes that come from geodes). */
   blacklist: string[];
+  sellByDefault: string[];
   /** False until the lists are read from storage or seeded from the host's defaults. */
   listsReady: boolean;
   /** Per goal tab (tabId): name, colour, done. */
@@ -167,16 +168,16 @@ const LISTS_KEY = "classic.lists";
 /** v2: logs left the whitelist (the old default, every Farming product, had the tree plots' logs). */
 const LISTS_VERSION = 2;
 
-function loadLists(): { whitelist: string[]; blacklist: string[] } | undefined {
+function loadLists(): { whitelist: string[]; blacklist: string[]; sellByDefault: string[] } | undefined {
   try {
     const raw = localStorage.getItem(LISTS_KEY);
     if (!raw) return undefined;
-    const p = JSON.parse(raw) as { v?: unknown; whitelist?: unknown; blacklist?: unknown };
+    const p = JSON.parse(raw) as { v?: unknown; whitelist?: unknown; blacklist?: unknown; sellByDefault?: unknown };
     const ids = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
     let whitelist = ids(p.whitelist);
     // Lists saved before v2: take the logs off (they come from Woodcutting or the tree plots now).
     if (typeof p.v !== "number" || p.v < 2) whitelist = whitelist.filter((id) => !/^MelvorBase:\w*Log$/.test(id));
-    return { whitelist, blacklist: ids(p.blacklist) };
+    return { whitelist, blacklist: ids(p.blacklist), sellByDefault: ids(p.sellByDefault) };
   } catch {
     return undefined;
   }
@@ -291,6 +292,7 @@ let state: PlanState = {
   loadout: loadLoadout(),
   whitelist: storedLists?.whitelist ?? [],
   blacklist: storedLists?.blacklist ?? [],
+  sellByDefault: storedLists?.sellByDefault ?? [],
   listsReady: !!storedLists,
   meta: loadMeta(),
   tab: loadTab(),
@@ -299,7 +301,7 @@ state = { ...state, meta: withMeta(state.goals, state.meta) };
 
 function saveLists() {
   try {
-    localStorage.setItem(LISTS_KEY, JSON.stringify({ v: LISTS_VERSION, whitelist: state.whitelist, blacklist: state.blacklist }));
+    localStorage.setItem(LISTS_KEY, JSON.stringify({ v: LISTS_VERSION, whitelist: state.whitelist, blacklist: state.blacklist, sellByDefault: state.sellByDefault }));
   } catch {
     /* kept for this session */
   }
@@ -307,13 +309,13 @@ function saveLists() {
 // Writes the lists back at once, so a migration (logs off the whitelist) sticks.
 if (storedLists) saveLists();
 
-/** Replaces the whitelist and/or blacklist (an item is on at most one: adding it to one takes it off the other). */
-export function setLists(patch: { whitelist?: string[]; blacklist?: string[] }) {
+/** Whitelist and blacklist are mutually exclusive. Selling is independent of sourcing. */
+export function setLists(patch: { whitelist?: string[]; blacklist?: string[]; sellByDefault?: string[] }) {
   let whitelist = patch.whitelist ?? state.whitelist;
   let blacklist = patch.blacklist ?? state.blacklist;
   if (patch.whitelist) blacklist = blacklist.filter((id) => !whitelist.includes(id));
   else if (patch.blacklist) whitelist = whitelist.filter((id) => !blacklist.includes(id));
-  set({ whitelist, blacklist, listsReady: true });
+  set({ whitelist, blacklist, sellByDefault: patch.sellByDefault ?? state.sellByDefault, listsReady: true });
   saveLists();
 }
 
@@ -322,10 +324,9 @@ let seeding: Promise<void> | undefined;
 /** Seeds the lists from the host's defaults the first time (nothing stored yet); no-op afterwards. */
 export function ensureLists(): Promise<void> {
   if (state.listsReady) return Promise.resolve();
-  seeding ??= api
-    .planListDefaults()
-    .then((d) => {
-      if (!state.listsReady) setLists({ whitelist: d.whitelist.map((r) => r.id), blacklist: d.blacklist.map((r) => r.id) });
+  seeding ??= defaultLists()
+    .then((lists) => {
+      if (!state.listsReady) setLists(lists);
     })
     .catch(() => {
       seeding = undefined;
@@ -333,10 +334,9 @@ export function ensureLists(): Promise<void> {
   return seeding;
 }
 
-/** Puts both lists back to the host's defaults. */
-export async function resetLists() {
+export async function defaultLists() {
   const d = await api.planListDefaults();
-  setLists({ whitelist: d.whitelist.map((r) => r.id), blacklist: d.blacklist.map((r) => r.id) });
+  return { sellByDefault: [], whitelist: d.whitelist.map((r) => r.id), blacklist: d.blacklist.map((r) => r.id) };
 }
 
 /** Turns "always use the best loadout" on or off (the plan recomputes: the key changes). */
@@ -414,8 +414,8 @@ function withMeta(goals: ClassicPlanGoal[], meta: Record<string, GoalMeta>): Rec
 
 /** Only editable draft data belongs in plans.json. Calculation results are reviewed separately. */
 export function captureStablePlan(plan: PlanState = state) {
-  const { goals, meta, tab, alwaysBestLoadout, overnight, mergeShared, fightSupplies, farming, loadout, whitelist, blacklist } = plan;
-  return { goals, meta, tab, alwaysBestLoadout, overnight, mergeShared, fightSupplies, farming, loadout, whitelist, blacklist };
+  const { goals, meta, tab, alwaysBestLoadout, overnight, mergeShared, fightSupplies, farming, loadout, whitelist, blacklist, sellByDefault } = plan;
+  return { goals, meta, tab, alwaysBestLoadout, overnight, mergeShared, fightSupplies, farming, loadout, whitelist, blacklist, sellByDefault };
 }
 
 export function usePlan(): PlanState {
@@ -648,8 +648,9 @@ export function planKey(
   farming: PlanFarming = {},
   mergeShared = false,
   loadout: PlanLoadout = DEFAULT_PLAN_LOADOUT,
+  sellByDefault: string[] = [],
 ): string {
-  return JSON.stringify({ goals, alwaysBestLoadout, whitelist, blacklist, overnight, fightSupplies, farming, mergeShared, loadout });
+  return JSON.stringify({ goals, alwaysBestLoadout, whitelist, blacklist, overnight, fightSupplies, farming, mergeShared, loadout, sellByDefault });
 }
 
 let checking: string | undefined;
@@ -678,8 +679,8 @@ export async function computePlan(version: string) {
   await ensureLists();
   const goals = activeGoals(state.goals, state.meta);
   const always = state.alwaysBestLoadout;
-  const { whitelist, blacklist, overnight, fightSupplies, farming, mergeShared, loadout } = state;
-  const key = planKey(goals, always, whitelist, blacklist, overnight, fightSupplies, farming, mergeShared, loadout);
+  const { whitelist, blacklist, overnight, fightSupplies, farming, mergeShared, loadout, sellByDefault } = state;
+  const key = planKey(goals, always, whitelist, blacklist, overnight, fightSupplies, farming, mergeShared, loadout, sellByDefault);
   stop();
   const old = jobId;
   jobId = undefined;
@@ -690,7 +691,7 @@ export async function computePlan(version: string) {
   }
   set({ error: undefined });
   try {
-    const s = await api.planStart(goals, always, whitelist, blacklist, overnight, fightSupplies, farming, mergeShared, loadout);
+    const s = await api.planStart(goals, always, whitelist, blacklist, overnight, fightSupplies, farming, mergeShared, loadout, sellByDefault);
     jobId = s.jobId;
     apply(s, key, version);
     if (!s.finished) poll(s.jobId, key, version, 60);
