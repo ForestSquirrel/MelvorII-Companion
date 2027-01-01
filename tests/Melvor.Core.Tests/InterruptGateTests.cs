@@ -163,11 +163,14 @@ public class InterruptGateTests(ITestOutputHelper output)
                 output.WriteLine($"{file}: mixed {key} gap ({spent.Total:F2} h), started on {row} and also gained {other}. No per-action clock.");
                 continue;
             }
-            var c = ProgressCheck.Of(a.World, b.World, env.Rates, key, row, a.Variant, lanes: env.Lanes)!;
+            var c = ProgressCheck.Of(a.World, b.World, env.Rates, key, row, a.Variant, lanes: env.Lanes, hunt: a.Hunt)!;
             var xp = c.Flows.Single(f => f.Section == "xp");
-            // Allow 3% for offline Mining XP while retaining the one-action minimum.
-            if (e == Mining.Entity)
-                xp = xp with { Tolerance = Math.Max(xp.Tolerance, 0.03 * Math.Abs(xp.Predicted)) };
+            // Hunting rolls both the catch count and XP per catch. Retain the one-action minimum.
+            if (e is Mining.Entity or Hunting.Entity)
+            {
+                double share = e == Hunting.Entity ? 0.05 : 0.03;
+                xp = xp with { Tolerance = Math.Max(xp.Tolerance, share * Math.Abs(xp.Predicted)) };
+            }
             output.WriteLine($"{file}: {key} {row}, {spent.Offline:F2} h offline + {spent.Online:F2} h online: XP predicted {xp.Predicted:F0}, " +
                 $"observed {xp.Observed:F0} ({(xp.Observed - xp.Predicted) / xp.Predicted:+0.00%;-0.00%}, ±{xp.Tolerance / Math.Abs(xp.Predicted):0.0%})" +
                 string.Concat(c.Flows.Where(f => f.Section != "xp").Select(f => $"\n    {f.Key}: {f.Predicted:F0} vs {f.Observed:F0} {(f.Within ? "ok" : "off")}")));
