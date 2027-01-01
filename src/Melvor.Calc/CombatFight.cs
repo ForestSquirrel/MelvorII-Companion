@@ -610,14 +610,35 @@ public static class CombatFight
     /// A seeded engine run with unlimited food and supplies, until <paramref name="minDone"/> kills (or
     /// dungeon completions when the area is a dungeon) or <paramref name="maxHours"/>; rates per hour.
     /// </summary>
-    public static RunSummary Summarize(CombatSetupInput input, long minDone, double maxHours, int seed = 12345, bool recordHits = false)
+    public static RunSummary Summarize(CombatSetupInput input, long minDone, double maxHours, int seed = 12345, bool recordHits = false) =>
+        Summarize(input, minDone, maxHours, seed, recordHits, false);
+
+    // A truncated run can only reject a candidate. Its rates are unsuitable
+    // for ranking, so keep this option internal to the death-free search.
+    internal static RunSummary Summarize(CombatSetupInput input, long minDone, double maxHours, int seed, bool recordHits,
+        bool stopOnDeath, ConfirmationTrial? trial = null, bool reuseStats = false, CancellationToken cancel = default)
     {
         bool dungeon = input.Area?.Type == "Dungeon";
         input = input with { Food = input.Food is { } f ? f with { Count = null } : null, Supplies = null };
         var engine = new CombatEngine(input, seed);
+        if (!dungeon && (reuseStats || trial is not null)) engine.ReuseTrialStats();
         if (recordHits) engine.Tally.HitsByDamage = [];
         if (recordHits && dungeon) engine.Tally.BossKills = [];
-        engine.Run(e => (dungeon ? e.Tally.Dungeons : e.Tally.Kills) >= minDone, (long)(maxHours * CombatEngine.TicksPerHour));
+        if (trial is not null)
+        {
+            if (!stopOnDeath || dungeon) throw new ArgumentException("Expected a death-free single-enemy trial.");
+            trial.Run(engine, minDone, (long)(maxHours * CombatEngine.TicksPerHour), cancel);
+        }
+        else if (cancel.CanBeCanceled)
+            engine.Run(e =>
+            {
+                cancel.ThrowIfCancellationRequested();
+                return stopOnDeath && !dungeon && e.Tally.Deaths > 0 || (dungeon ? e.Tally.Dungeons : e.Tally.Kills) >= minDone;
+            }, (long)(maxHours * CombatEngine.TicksPerHour));
+        else if (stopOnDeath && !dungeon)
+            engine.Run(e => e.Tally.Deaths > 0 || e.Tally.Kills >= minDone, (long)(maxHours * CombatEngine.TicksPerHour));
+        else
+            engine.Run(e => (dungeon ? e.Tally.Dungeons : e.Tally.Kills) >= minDone, (long)(maxHours * CombatEngine.TicksPerHour));
         var t = engine.Tally;
         double h = Math.Max(t.Hours, 1e-9);
         return new RunSummary(t.Kills / h, t.Dungeons / h, t.Xp.Values.Sum() / h, t.Xp.ToDictionary(kv => kv.Key, kv => kv.Value / h),

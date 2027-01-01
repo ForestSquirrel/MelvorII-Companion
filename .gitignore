@@ -29,3 +29,33 @@ NEXT.md
 
 # Local backups of edited files (e.g. ui/src/shell/cat/cat.png.old)
 *.old
+
+# Local design notes (kept locally)
+WorldModel/
+
+# Local research, working notes and generated comparisons
+/.lab/
+/lab/
+/benchmarks/
+/reports/
+/notes/
+/docs/
+*.md
+*.txt
+*.pdf
+*.docx
+*.xlsx
+*.csv
+*.tsv
+*.jsonl
+*.ndjson
+*.log
+*.prof
+*.bak
+*.zip
+/*.html
+**/__pycache__/
+*.py[cod]
+/tools/*loadout*.py
+/tools/*loadout*.html
+/tools/*loadout*.css

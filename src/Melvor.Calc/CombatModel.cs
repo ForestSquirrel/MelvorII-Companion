@@ -250,19 +250,17 @@ public static class CombatModel
     {
         double l = 0;
         foreach (var r in style.MaxHitLevels) l += levels.GetValueOrDefault(r.LevelId) * r.Ratio;
-        switch (style.MaxHitType)
-        {
-            case "MelvorBase:StrengthBonus":
-                double str = stats.GetValueOrDefault(style.StrengthBonusStat);
-                return (int)Math.Floor(22 + l + (l + 17) * str / 64);
-            case "MelvorBase:DamageBonus":
-                double spell = stats.GetValueOrDefault(style.MaxHitStat);
-                double bonus = stats.GetValueOrDefault(style.DamageBonusStat);
-                return (int)Math.Floor(spell * (1 + bonus) * (1 + (l + 1) / 200));
-            default:
-                return 1;
-        }
+        return BaseMaxHit(style, l, stats.GetValueOrDefault(style.StrengthBonusStat),
+            stats.GetValueOrDefault(style.MaxHitStat), stats.GetValueOrDefault(style.DamageBonusStat));
     }
+
+    internal static int BaseMaxHit(CombatMeta.StyleDef style, double level, double strength, double spell, double bonus)
+        => style.MaxHitType switch
+        {
+            "MelvorBase:StrengthBonus" => (int)Math.Floor(22 + level + (level + 17) * strength / 64),
+            "MelvorBase:DamageBonus" => (int)Math.Floor(spell * (1 + bonus) * (1 + (level + 1) / 200)),
+            _ => 1,
+        };
 
     /// <summary>TargetCharacterStats context: the defender with the attacker's style, stance and element.</summary>
     private static HashSet<string> DefenderContext(CombatantStats attacker, CombatantStats defender) =>
@@ -272,10 +270,14 @@ public static class CombatModel
     public static double HitChance(CombatantStats attacker, CombatantStats defender, ModifierSet mods)
     {
         int a = attacker.AccuracyRating, e = defender.EvasionRatings.GetValueOrDefault(attacker.Setup.StanceId, 1);
-        double h = a >= e ? 1 - e / 2.0 / a : a / 2.0 / e;
-        var actx = Context(attacker.Setup.Component, attacker.StyleId, attacker.Setup.StanceId, attacker.Setup.ElementId);
-        return Math.Clamp(h + mods.QueryTotal(TargetStats, "FlatHitChance", actx), 0, 1);
+        return HitChance(a, e, FlatHitChance(attacker, mods));
     }
+
+    internal static double HitChance(int accuracy, int evasion, double flat)
+        => Math.Clamp((accuracy >= evasion ? 1 - evasion / 2.0 / accuracy : accuracy / 2.0 / evasion) + flat, 0, 1);
+
+    internal static double FlatHitChance(CombatantStats p, ModifierSet mods) => mods.QueryTotal(TargetStats,
+        "FlatHitChance", Context(p.Setup.Component, p.StyleId, p.Setup.StanceId, p.Setup.ElementId));
 
     /// <summary>clamp(clamp((P/(power + P) + flat) × (1 + %), 0, 0.7) × (1 + triangle), 0, 1).</summary>
     public static double Resistance(CombatantStats attacker, CombatantStats defender, ModifierSet mods, string damageType)
@@ -328,6 +330,14 @@ public static class CombatModel
     public static double LandedHitsToKill(int min, int max, double critChance, double critMult, double negation, double factor,
         int armour, int maxWard, int hp, out double meanOn)
     {
+        var (on, off, breaks) = StrikeMeans(min, max, critChance, critMult, negation, factor, armour);
+        meanOn = on;
+        return ExpectedHits(on, off, breaks, armour, maxWard, hp);
+    }
+
+    internal static (double On, double Off, double Breaks) StrikeMeans(int min, int max,
+        double critChance, double critMult, double negation, double factor, int armour)
+    {
         double on = 0, off = 0, breaks = 0;
         int hi = Math.Max(min, max);
         var (wNormal, wCrit) = HitWeights(hi - min + 1, critChance, negation);
@@ -349,7 +359,11 @@ public static class CombatModel
                 if (armour > 0 && dOn >= armour) breaks += wCrit;
             }
         }
-        meanOn = on;
+        return (on, off, breaks);
+    }
+
+    internal static double ExpectedHits(double on, double off, double breaks, int armour, int maxWard, int hp)
+    {
         if (off <= 0 || hp <= 0) return hp <= 0 ? 0 : double.PositiveInfinity;
         double hits = 0, left = hp;
         // Ward: W landed hits from full ward down (armour stays on: hits under ward rarely reach it).
@@ -369,6 +383,28 @@ public static class CombatModel
         }
         if (left > 0) hits += left / off;
         return hits;
+    }
+
+    // Count the qualifying tail of each monotone roll range. Compare the
+    // forward calculation so both integer truncations agree with HitDamage.
+    internal static double ChanceAtLeast(int min, int max, double critChance, double critMult,
+        double negation, double factor, int armour, int minimum)
+    {
+        int hi = Math.Max(min, max);
+        var (normal, critical) = HitWeights(hi - min + 1, critChance, negation);
+        return normal * Count(1) + (critical > 0 ? critical * Count(critMult) : 0);
+
+        int Count(double multiplier)
+        {
+            int left = min, right = hi + 1;
+            while (left < right)
+            {
+                int mid = left + (right - left) / 2;
+                if ((int)Math.Max((int)(mid * multiplier) * factor - armour, 1) >= minimum) right = mid;
+                else left = mid + 1;
+            }
+            return hi + 1 - left;
+        }
     }
 
     // Hoist both weights out of the roll loop, keeping the original multiply-then-divide order.

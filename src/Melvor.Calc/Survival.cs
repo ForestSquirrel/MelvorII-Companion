@@ -34,11 +34,18 @@ public sealed record SurvivalInfo(int MaxHp, double Threshold, int AutoEatHp, st
     /// </summary>
     public static (int HealPerFood, double Limit, double Preservation) FoodStats(ModifierSet mods, string skillEntity, GameObject food)
     {
+        return FoodStats(mods, skillEntity, food, out _);
+    }
+
+    internal static (int HealPerFood, double Limit, double Preservation) FoodStats(
+        ModifierSet mods, string skillEntity, GameObject food, out int manualHeal)
+    {
         var ctx = new HashSet<string> { ModifierSet.ComponentKey(skillEntity, "Food"), $"Item={food.Id}" };
         double Q(string stat, params string[] groups) => mods.Query("MelvorBase:CombatFood", stat, ctx, groups).Total;
         double baseHeal = food.Json.TryGetProperty("Capabilities", out var c) && c.TryGetProperty("MelvorBase:Food", out var f)
             ? ActionCtx.Num(f, "BaseHealing") : 0;
         int healing = Math.Max((int)(baseHeal * (1 + Q("PercentHealing")) + Q("FlatHealing")), 1);
+        manualHeal = healing;
         double efficiency = Math.Max(1 + Q("FlatAutoEatEfficiency", "GlobalFlatAutoEatEfficiency"), 0.01);
         int perFood = Math.Max((int)(healing * efficiency), 1);
         double limit = Math.Clamp(1 + Q("FlatAutoEatLimit", "GlobalFlatAutoEatLimit"), 0, 1);

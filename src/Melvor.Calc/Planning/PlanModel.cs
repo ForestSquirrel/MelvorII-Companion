@@ -366,6 +366,17 @@ public sealed record PlanProducer(string Skill, string RowId);
 /// <summary>What the planner needs from the calculators and the rest of the tool.</summary>
 public interface IPlanRates
 {
+    // Only the stable planner owns a fixed prayer wallet. Projected world
+    // plans account for supplies and activation in their event loop.
+    double? KillPrayerBudget => null;
+    IReadOnlyList<PlanCombatSource> KillFights(KillGoal goal, IReadOnlyDictionary<string, double> bank,
+        double points, Action<string, int, int>? progress, CancellationToken cancel) =>
+        TaskFights(goal.Enemies, goal.Style, goal.Stance, false, progress, cancel);
+    PlanCombatSource? SinglePrayer(PlanCombatSource source, CancellationToken cancel) => null;
+    PlanCombatSource? ConfirmKill(PlanCombatSource source, CancellationToken cancel) => source;
+    PlanCombatSource? FoodAlternative(PlanCombatSource source, double foodHoursPerHour, CancellationToken cancel) => null;
+    string? KillWarning => null;
+
     /// <summary>Display names, for step titles.</summary>
     string ItemName(string itemId);
     string SkillName(string skillKeyOrEntity);

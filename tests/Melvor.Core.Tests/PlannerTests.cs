@@ -69,6 +69,10 @@ public class PlannerTests
 
         public double? UnitHours(string itemId) => Hours.TryGetValue(itemId, out var h) ? h : null;
 
+        public double? KillPrayerBudget { get; init; }
+        public Func<PlanCombatSource, PlanCombatSource?>? Recheck { get; init; }
+        public PlanCombatSource? ConfirmKill(PlanCombatSource source, CancellationToken cancel) =>
+            Recheck is null ? source : Recheck(source);
         public List<PlanCombatSource> Fights { get; } = [];
         /// <summary>The training spot's drops and supplies per hour (null: none).</summary>
         public Dictionary<string, double>? SpotGives { get; set; }
@@ -810,6 +814,161 @@ public class PlannerTests
         var step = new Planner(rates, Xp(), D(("cake", 50))).Run([new KillGoal("g", ["a"], 40, null, null, false, null)]).Steps[0];
         Assert.False(step.Consumed.ContainsKey("cake"));
         Assert.Equal(1200, step.Consumed["shrimp"], 6);
+    }
+
+    [Fact]
+    public void Kill_pricing_warns_about_manual_eating_only_when_full_hp_covers_the_hit()
+    {
+        var hit = new Melvor.Calc.DirectHitScreen(860, 301, 302, 345, "normal", true, 345, null);
+        Assert.StartsWith("Manual eating required", Melvor.Calc.EnemyLoadouts.Warning(hit));
+        Assert.StartsWith("Manual eating required", Melvor.Calc.EnemyLoadouts.Warning(hit with { PeakHit = 302 }));
+        Assert.StartsWith("One hit can kill", Melvor.Calc.EnemyLoadouts.Warning(hit with { PeakHit = 860 }));
+        Assert.StartsWith("Deaths observed", Melvor.Calc.EnemyLoadouts.Warning(hit with { PeakHit = 301 }));
+        Assert.StartsWith("Deaths observed", Melvor.Calc.EnemyLoadouts.Warning(hit with { PeakHit = null }));
+        Assert.StartsWith("Deaths observed", Melvor.Calc.EnemyLoadouts.Warning(hit with { AutoFloor = null }));
+    }
+    [Fact]
+    public void Stable_kill_pricing_uses_remaining_stock_and_prayer_across_goals()
+    {
+        var rates = new FakeRates { KillPrayerBudget = 10 };
+        var first = new PlanCombatSource("a", "A", 100, D(), D(), D(("bolt", 100)), "paid")
+            { Prayer = new Melvor.Calc.PrayerUsage(1, 1, 10, 10) };
+        rates.Fights.Add(first);
+        rates.Fights.Add(first with { EnemyId = "b", Costs = D(), Loadout = "out of prayer" });
+        rates.Fights.Add(first with { EnemyId = "b", Prayer = default, Loadout = "out of bolts" });
+        rates.Fights.Add(new("b", "B", 50, D(), D(), D(), "free"));
+        var result = new Planner(rates, Xp(), D(("bolt", 100))).Run([
+            new KillGoal("one", ["a"], 100, null, null, false, null),
+            new KillGoal("two", ["b"], 100, null, null, false, null)]);
+        Assert.Equal(["paid", "free"], result.Steps.Select(s => s.FightLoadout));
+        Assert.Equal(3, result.TotalHours, 6);
+    }
+
+    [Fact]
+    public void Shared_kill_goals_pay_once_and_keep_the_same_funded_outfit()
+    {
+        var rates = new FakeRates { KillPrayerBudget = 10 };
+        rates.Fights.Add(new("a", "A", 100, D(), D(), D(("bolt", 100)), "paid")
+            { Prayer = new Melvor.Calc.PrayerUsage(1, 1, 10, 10) });
+        var result = new Planner(rates, Xp(), D(("bolt", 100))).Run([
+            new KillGoal("one", ["a"], 100, null, null, false, null),
+            new KillGoal("two", ["a"], 100, null, null, false, null)]);
+        Assert.All(result.Steps, step => Assert.Equal("paid", step.FightLoadout));
+        Assert.Equal(1, result.TotalHours, 6);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Failed_confirmation_keeps_the_funded_runner_up_or_reports_no_idle_plan(bool backup)
+    {
+        var rates = new FakeRates { KillPrayerBudget = 0, Recheck = f => f.Loadout == "fast" ? null : f };
+        rates.Fights.Add(new("a", "A", 100, D(), D(), D(("bolt", 100)), "fast"));
+        if (backup) rates.Fights.Add(new("b", "B", 90, D(), D(), D(), "safe"));
+        var step = new Planner(rates, Xp(), D(("bolt", 100))).Run([
+            new KillGoal("goal", ["a", "b"], 100, null, null, false, null)]).Steps.Single();
+        Assert.Equal(backup, step.Reached);
+        Assert.Equal(backup ? "safe" : null, step.FightLoadout);
+    }
+
+    [Fact]
+    public void Kill_pricing_checks_both_prayer_activation_and_total_spend()
+    {
+        var usage = new Melvor.Calc.PrayerUsage(10, 8, 20, 12);
+        Assert.False(Planner.Affordable(usage, 0.1, 7));
+        Assert.True(Planner.Affordable(usage, 0.1, 8));
+        Assert.False(Planner.Affordable(usage, 2, 23));
+        Assert.True(Planner.Affordable(usage, 2, 24));
+        Assert.True(Planner.Affordable(default, 100, 0));
+    }
+
+    [Fact]
+    public void Kill_pricing_prices_only_food_that_needs_preparation_and_preserves_a_better_incumbent()
+    {
+        var rates = new FakeRates();
+        rates.FoodList.Add(new PlanFood("ore", 100));
+        var fight = new PlanCombatSource("a", "A", 10, D(), D(), D(), "first",
+            FoodHp: new PlanFoodNeed(10_000, "ore", 100));
+        // Two hours of combat. One hour of food is banked and the remaining 100 units take one hour.
+        var planner = new Planner(rates, Xp(), D(("ore", 100)));
+        var best = planner.PriceKillAlternatives([fight], 20);
+        Assert.Equal(1, best.FoodHours, 6);
+        Assert.Equal(3, best.TotalHours, 6);
+        var tooSlow = planner.PriceKillAlternatives([fight], 20, 2.5);
+        Assert.Null(tooSlow.Winner);
+        Assert.Equal(1, tooSlow.Built);
+        var free = planner.PriceKillAlternatives([fight], 10);
+        Assert.Equal(0, free.FoodHours);
+    }
+
+    [Fact]
+    public void Kill_pricing_stops_losing_supplies_without_changing_the_winner_or_spending_the_bank()
+    {
+        var rates = new FakeRates();
+        rates.Hours["bar"] = 1;
+        var fast = new PlanCombatSource("a", "A", 200, D(), D(), D(("ore", 200), ("bar", 1)), "fast");
+        var free = fast with { KillsPerHour = 100, Costs = D(), Loadout = "free" };
+        var planner = new Planner(rates, Xp(), D(("ore", 100)));
+        var full = planner.PriceKillAlternatives([fast, free], 200);
+        int fullCalls = rates.RowsCalls;
+        rates.RowsCalls = 0;
+        // Just mining the first input brings the fast option to a tie.
+        var bounded = planner.PriceKillAlternatives([fast, free], 200, bounded: true);
+        Assert.Equal("free", full.Winner?.Loadout);
+        Assert.Equal(full.Winner, bounded.Winner);
+        Assert.Equal(full.TotalHours, bounded.TotalHours);
+        Assert.Equal(1, bounded.Cuts);
+        Assert.True(rates.RowsCalls < fullCalls);
+    }
+
+    [Fact]
+    public void Kill_pricing_counts_food_for_the_whole_goal()
+    {
+        var rates = new FakeRates();
+        rates.FoodList.Add(new PlanFood("ore", 100));
+        var fight = new PlanCombatSource("a", "A", 100, D(), D(("ammo", 100)), D(("ammo", 100)), "fast",
+            FoodHp: new PlanFoodNeed(1000, "ore", 100));
+        // One hour needs ten food and ten ammo after subtracting one standard deviation of drops.
+        var planner = new Planner(rates, Xp(), D(("ore", 10), ("ammo", 10)));
+        var fed = planner.PriceKillAlternatives([fight with { Costs = D() }], 200, bounded: true);
+        Assert.Equal(0.1, fed.FoodHours, 6);
+        Assert.Equal(fight.FoodHp, fed.Winner?.FoodHp);
+    }
+
+    [Fact]
+    public void Kill_pricing_skips_unfunded_winner_and_stops_at_combat_bound()
+    {
+        var rates = new FakeRates();
+        // The estimate is attractive, but no producer can actually supply the item.
+        rates.Hours["casing"] = 0.0001;
+        var cheap = new PlanCombatSource("a", "A", 100, D(), D(), D(), "melee");
+        var fast = new PlanCombatSource("a", "A", 200, D(), D(), D(("casing", 200)), "ranged")
+            { Stocked = cheap };
+        var slow = cheap with { KillsPerHour = 80, Loadout = "slow" };
+        var planner = new Planner(rates, Xp(), D(("casing", 200)));
+        var longRun = planner.PriceKillAlternatives([fast, slow], 500);
+        Assert.Equal("melee", longRun.Winner?.Loadout);
+        Assert.Equal(3, longRun.Priced);
+        Assert.Equal(2, longRun.Built);
+        // The failed trial did not spend the original bank.
+        var shortRun = planner.PriceKillAlternatives([fast, slow], 100);
+        Assert.Equal("ranged", shortRun.Winner?.Loadout);
+        Assert.Null(shortRun.Winner!.Stocked);
+        Assert.Equal(1, shortRun.Built);
+    }
+
+    [Fact]
+    public void Kill_pricing_prices_replenishment_before_committing_to_a_loadout()
+    {
+        var rates = new FakeRates();
+        rates.Hours["ore"] = 0.0001; // Deliberately optimistic compared with 100 ore per hour.
+        var fast = new PlanCombatSource("a", "A", 200, D(), D(), D(("ore", 200)), "fast");
+        var free = new PlanCombatSource("a", "A", 100, D(), D(), D(), "free");
+        var result = new Planner(rates, Xp(), D()).PriceKillAlternatives([fast, free], 200);
+        Assert.Equal("free", result.Winner?.Loadout);
+        Assert.Equal(2, result.Built);
+        var missing = fast with { Costs = D(("unavailable", 1)) };
+        Assert.Null(new Planner(rates, Xp(), D()).PriceKillAlternatives([missing], 200).Winner);
     }
 
     [Fact]

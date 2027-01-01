@@ -88,8 +88,14 @@ public sealed class ReverseIndex
 
     public static ReverseIndex Build(GameData data, RoleTable? roles = null)
     {
-        roles ??= RoleTable.Default;
         var (raw, tags) = EdgeDiscovery.Discover(data);
+        return FromDiscovery(data, raw, tags, roles);
+    }
+
+    /// <summary>Reuse the raw reference walk while applying the current classification rules.</summary>
+    public static ReverseIndex FromDiscovery(GameData data, List<RawEdge> raw, List<TypeTagUse> tags, RoleTable? roles = null)
+    {
+        roles ??= RoleTable.Default;
         var itemIds = data.OfType("Item").Select(o => o.Id).ToHashSet(StringComparer.Ordinal);
         var edges = new List<IndexEdge>(raw.Count);
         foreach (var r in raw)

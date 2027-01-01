@@ -453,6 +453,10 @@ internal sealed class ItemView(Lookups lk, SaveWatcher? save)
     /// </summary>
     public IReadOnlyDictionary<string, double?> UnitHoursFromScratch() => UnitWays(EmptyPrefs).Hours;
 
+    // One stable plan owns this solver. Do not populate the
+    // shared all-item cache with a partial, request-ordered cost table.
+    internal UnitCostSolver SupplySolver() => new(new Sources(this, null), EmptyPrefs);
+
     /// <summary>The way each item's <see cref="UnitHoursFromScratch"/> takes (items without hours have none).</summary>
     public IReadOnlyDictionary<string, UnitWay> UnitWaysFromScratch() => UnitWays(EmptyPrefs).Ways;
 

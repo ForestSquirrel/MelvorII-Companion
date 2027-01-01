@@ -201,7 +201,8 @@ internal sealed partial class SimView
         PlanLoadoutDto? settings = null, IReadOnlyDictionary<string, IReadOnlyList<string>>? tasks = null)
     {
         var (input, ctx, _) = PrepareTraining(PlanTrainRequest(skills, settings), tasks);
-        var best = CombatTrainer.Run(input, progress is null ? null : p => progress(p.Phase, p.Done, p.Total), cancel).Spots.FirstOrDefault();
+        var best = MultiLoadouts.Train(input, ctx.Player, Catalog, cancel,
+            progress is null ? null : p => progress(p.Phase, p.Done, p.Total)).Spots.FirstOrDefault();
         return best is null ? null : SpotDto(best, ctx);
     }
 
@@ -213,8 +214,9 @@ internal sealed partial class SimView
         PlanLoadoutDto? settings = null, IReadOnlyDictionary<string, IReadOnlyList<string>>? tasks = null)
     {
         var (input, ctx, _) = PrepareTraining(PlanTrainRequest(skills, settings), tasks);
-        var best = CombatTrainer.Best(input with { Template = CombatOptimizer.Without(input.Template, exclude) }, target, cancel);
-        return best is null ? null : SpotDto(new TrainingSpot(target, best, null, input.Objective.Of(best.Run), 0), ctx);
+        var retry = input with { Targets = [target], Top = 1 };
+        var best = MultiLoadouts.Train(retry, ctx.Player, Catalog, cancel, null, exclude).Spots.FirstOrDefault();
+        return best is null ? null : SpotDto(best, ctx);
     }
 
     /// <summary>Owned candidates, open fights and modifiers at a projected combat training decision.</summary>
@@ -263,7 +265,8 @@ internal sealed partial class SimView
 
         var job = _training.Start(new TrainStatusDto("", "starting", 0, targets.Count, 0, [], baseNotes, false, null, targets.Count, Skills: input.Objective.Skills), (job, cancel, report) =>
         {
-            var r = CombatTrainer.Run(input, p => report(Status(job.Id, job, p.Phase, p.Done, p.Total, p.Spots, baseNotes, false)), cancel);
+            void Progress(TrainingProgress p) => report(Status(job.Id, job, p.Phase, p.Done, p.Total, p.Spots, baseNotes, false));
+            var r = MultiLoadouts.Train(input, ctx.Player, Catalog, cancel, Progress);
             return Status(job.Id, job, "done", r.Spots.Count, r.Spots.Count, r.Spots, [.. baseNotes, .. r.Notes], true, r);
         });
         return TrainingStatus(job.Id)!;

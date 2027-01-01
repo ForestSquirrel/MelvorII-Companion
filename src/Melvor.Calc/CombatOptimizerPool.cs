@@ -20,7 +20,7 @@ public sealed class PreparedOptimizerPool
         public required IReadOnlyList<string> Occupies;
         public string? AmmoType, RequiredAmmo, WeaponType;
         public bool Special;
-        public double SpChance, SpNormal, SpMax;
+        public double SpChance, SpNormal, SpMax, ExtraHits;
         public bool HasBonuses;
         public required Dictionary<string, double> Stats;
     }
@@ -28,7 +28,11 @@ public sealed class PreparedOptimizerPool
     internal sealed record WeaponStanceEntry(string? Weapon, string Stance, string Style, bool UsesSpells, IReadOnlyList<string> Spells);
 
     internal GameData Data { get; }
+    internal LoadoutStats? Queue { get; set; }
     internal CombatMeta Meta { get; }
+    internal CombatMeta.SetBonusDef[] PossibleSets { get; }
+    internal HashSet<string>? Uncontested { get; set; }
+    internal bool EnoughForAllSlots(string id) => Copies is null || Uncontested?.Contains(id) == true;
     internal IReadOnlyDictionary<string, int> Levels { get; }
     internal ModifierSet BaseMods { get; }
     internal ModifierSet CombatBase { get; }
@@ -51,10 +55,16 @@ public sealed class PreparedOptimizerPool
     /// <summary>Precomputed weapon × stance combinations for every weapon in the Weapon slot (plus unarmed).</summary>
     internal List<WeaponStanceEntry> WeaponStances { get; } = [];
 
-    private PreparedOptimizerPool(OptimizerInput template)
+    private readonly LoadoutCatalog? _catalog;
+    internal LoadoutCatalog.WeaponOptions WeaponOptions(string? id) =>
+        _catalog?.Weapon(this, id) ?? LoadoutCatalog.WeaponOptions.Read(this, id);
+
+    internal PreparedOptimizerPool(OptimizerInput template, LoadoutCatalog? catalog)
     {
+        _catalog = catalog;
         Data = template.Data;
         Meta = CombatMeta.Of(Data);
+        PossibleSets = catalog?.PossibleSets(template) ?? Meta.SetBonuses;
         Levels = template.Levels;
         BaseMods = template.BaseMods;
         Food = template.Food;
@@ -153,7 +163,8 @@ public sealed class PreparedOptimizerPool
         }
     }
 
-    internal ItemInfo? GetInfo(string id) => InfoCache.GetOrAdd(id, ParseInfo);
+    internal ItemInfo? GetInfo(string id) => InfoCache.GetOrAdd(id,
+        static (key, pool) => pool._catalog is null ? ParseInfo(pool.Data, key) : pool._catalog.Equipment(pool.Data, key), this);
 
     internal ModifierSet GetTbMods(string id) => TbMods.GetOrAdd(id, static (itemId, data) =>
     {
@@ -163,9 +174,9 @@ public sealed class PreparedOptimizerPool
         return m;
     }, Data);
 
-    private ItemInfo? ParseInfo(string id)
+    internal static ItemInfo? ParseInfo(GameData data, string id)
     {
-        if (Data.Get("Item", id) is not { } it || !it.Json.TryGetProperty("Capabilities", out var c) || c.ValueKind != JsonValueKind.Object
+        if (data.Get("Item", id) is not { } it || !it.Json.TryGetProperty("Capabilities", out var c) || c.ValueKind != JsonValueKind.Object
             || !c.TryGetProperty("MelvorBase:Equipment", out var eq)) return null;
         var m = new ModifierSet();
         if (eq.TryGetProperty("Bonuses", out var b)) m.Add(new ModifierSource("Equipment", it.DisplayName ?? id), b);
@@ -180,7 +191,7 @@ public sealed class PreparedOptimizerPool
                     foreach (var s in r.EnumerateArray()) stats[$"{k}:{ActionCtx.Str(s, "DamageType")}"] = ActionCtx.Num(s, "Value");
         }
         var w = c.TryGetProperty("MelvorBase:Weapon", out var wj) ? wj : default;
-        var sp = CombatOptimizer.SpecialAttacks(Data, eq);
+        var sp = CombatOptimizer.SpecialAttacks(data, eq);
         return new ItemInfo
         {
             Item = it, Mods = m, Stats = stats,
@@ -190,26 +201,33 @@ public sealed class PreparedOptimizerPool
             WeaponType = w.ValueKind == JsonValueKind.Object ? ActionCtx.Str(w, "Type") : null,
             Special = m.CombatEffects.Count > 0 || (eq.TryGetProperty("Attacks", out var at) && at.ValueKind == JsonValueKind.Array && at.GetArrayLength() > 0),
             HasBonuses = m.Entries.Count > 0,
-            SpChance = sp.Chance, SpNormal = sp.Normal, SpMax = sp.Max,
+            SpChance = sp.Chance, SpNormal = sp.Normal, SpMax = sp.Max, ExtraHits = sp.ExtraHits,
         };
     }
 
     /// <summary>Measure a known legal setup again, including changes to prayers, supplies and hit thresholds.</summary>
     public OptimizerCandidate? Replay(GameObject enemy, GameObject? area, CombatLoadout gear,
-        IReadOnlyDictionary<string, string> tools, string? imbuement, int? bigHitAt, int finalKills, bool recordHits)
+        IReadOnlyDictionary<string, string> tools, string? imbuement, int? bigHitAt, int finalKills, bool recordHits) =>
+        Replay(enemy, area, gear, tools, imbuement, bigHitAt, finalKills, recordHits, null);
+
+    internal OptimizerCandidate? Replay(GameObject enemy, GameObject? area, CombatLoadout gear,
+        IReadOnlyDictionary<string, string> tools, string? imbuement, int? bigHitAt, int finalKills, bool recordHits,
+        Action<RunSummary>? observe, bool stopOnDeath = false, ConfirmationTrial? trial = null, CancellationToken cancel = default)
     {
         if (gear.StanceId is not { } stance) return null;
         var mods = CombatOptimizer.LoadoutModifiers(Data, BaseMods, gear.Equipment, tools);
         var food = gear.FoodId is null ? null : new CombatFood(gear.FoodId, null, mods);
         var run = CombatOptimizer.MeasureFinal(new CombatSetupInput(Data, Levels, gear, mods, enemy, area, food,
-            imbuement, Toolbelt: tools, BigHitAt: bigHitAt), finalKills, recordHits);
+            imbuement, Toolbelt: tools, BigHitAt: bigHitAt), finalKills, recordHits, stopOnDeath, trial, cancel);
+        if (stopOnDeath && run.DeathsPerHour > 0) return null;
+        observe?.Invoke(run);
         if (run.CantAttack is not null || !(run.KillsPerHour > 0)) return null;
         double ammo = gear.Equipment.Values.Where(id => GetInfo(id)?.AmmoType is not null)
             .Sum(id => run.UsedPerHour.GetValueOrDefault(id));
         return new OptimizerCandidate(gear.Equipment, tools, gear.Prayers, imbuement, stance, gear.SpellId, run, 0, ammo);
     }
 
-    public static PreparedOptimizerPool Build(OptimizerInput template) => new(template);
+    public static PreparedOptimizerPool Build(OptimizerInput template) => new(template, null);
 }
 
 /// <summary>
