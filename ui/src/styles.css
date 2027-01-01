@@ -4477,6 +4477,31 @@ button.sync-badge:focus-visible,
   font-size: 12px;
 }
 
+.csim-delta {
+  white-space: nowrap;
+  cursor: help;
+}
+
+.csim-delta--better {
+  color: var(--good);
+}
+
+.csim-delta--worse {
+  color: var(--bad);
+}
+
+.csim-delta > span {
+  font-size: 1.15em;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.csim-delta:hover,
+.csim-delta:focus-visible {
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+
 .csim-candidate--dies {
   opacity: 0.7;
 }

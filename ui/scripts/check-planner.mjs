@@ -5,8 +5,16 @@ import { fileURLToPath } from "node:url";
 import { runnerImport } from "vite";
 
 const load = async path => (await runnerImport(fileURLToPath(new URL("../src/" + path, import.meta.url)))).module;
-const { loadoutResults } = await load("data/loadoutResults.ts");
+const { loadoutResults, loadoutDelta } = await load("data/loadoutResults.ts");
 {
+  assert.deepEqual(loadoutDelta(75, 100), { better: false, change: "−25", percent: "−25%" });
+  assert.deepEqual(loadoutDelta(7500, 10000, true), { better: true, change: "−2,500", percent: "−25%" });
+  assert.deepEqual(loadoutDelta(0, 12, true), { better: true, change: "−12", percent: "−100%" });
+  assert.deepEqual(loadoutDelta(10, 0, true), { better: false, change: "+10", percent: undefined });
+  assert.deepEqual(loadoutDelta(101.25, 100), { better: true, change: "+1.25", percent: "+1.25%" });
+  assert.equal(loadoutDelta(0.001, 0.002, true).change, "−0.001");
+  assert.equal(loadoutDelta(15, 15), undefined);
+  assert.equal(loadoutDelta(15, undefined), undefined);
   const pick = (id, rate, extras = {}) => ({
     stance: { id }, prayers: [], equipment: {}, toolbelt: {}, killsPerHour: rate, dungeonsPerHour: 0,
     ammoPerHour: rate, foodPerHour: rate, runesPerHour: 0, consumablesPerHour: rate, prayerPointsPerHour: 0,

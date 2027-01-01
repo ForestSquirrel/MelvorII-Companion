@@ -13,7 +13,7 @@ import { IconPicker } from "../components/IconPicker";
 import { ItemIcon } from "../components/ItemIcon";
 import { combatRequestOf, getCombatLoadout, setCombatLoadout, useCombatLoadout } from "../data/combatLoadout";
 import type { CombatLoadoutState } from "../data/combatLoadout";
-import { loadoutResults } from "../data/loadoutResults";
+import { loadoutDelta, loadoutResults } from "../data/loadoutResults";
 import { useGameData } from "../data/GameDataContext";
 import { useFetch } from "../data/useFetch";
 import { formatNumber, SKILL_CAP, VIRTUAL_CAP } from "../lib/format";
@@ -655,6 +655,30 @@ function BestLoadout({
   );
 }
 
+function LoadoutStat({ value, baseline, unit, lowerIsBetter, per, details, format = n }: {
+  value: number;
+  baseline?: number;
+  unit: string;
+  lowerIsBetter?: boolean;
+  per?: string;
+  details?: string;
+  format?: (v: number) => string;
+}) {
+  const delta = loadoutDelta(value, baseline, lowerIsBetter);
+  const text = `${value === 0 ? "0" : value < 0.01 ? "<0.01" : format(value)} ${unit}`;
+  if (!delta) return <span title={details}>{text}</span>;
+  const change = `${delta.change} ${unit}${per ?? ""}${delta.percent ? " (" + delta.percent + ")" : ""} vs fastest`;
+  return (
+    <span
+      className={`csim-delta ${delta.better ? "csim-delta--better" : "csim-delta--worse"}`}
+      title={details ? change + "\n" + details : change}
+      tabIndex={0}
+    >
+      {text} <span aria-hidden="true">{delta.better ? "↑" : "↓"}</span>
+    </span>
+  );
+}
+
 /** The finder's ranked loadouts. */
 function BestLoadoutResults({ status, choices, busy, onUse }: {
   status?: JobStatus<OptimizeResult>;
@@ -682,6 +706,10 @@ function BestLoadoutResults({ status, choices, busy, onUse }: {
         {busy ? null : status?.error ? null : <p className="empty-inline">Press “Find the best loadout” to rank loadouts for this fight.</p>}
       </div>
     );
+  const fastest = choices[0];
+  const dungeon = fastest?.c.dungeonsPerHour > 0;
+  const per = dungeon ? " per 100 runs" : " per 100 kills";
+  const compare = choices.length > 1 && fastest.pace > 0 && fastest.c.deathsPerHour === 0;
   return (
     <div className="csim-best-results">
       <p className="sim-hint">
@@ -689,41 +717,52 @@ function BestLoadoutResults({ status, choices, busy, onUse }: {
       </p>
       {choices.length === 0 ? <p className="empty-inline">Nothing found for these choices.</p> : (
         <p className="sim-hint" data-help="csim.savings">
-          Estimated supplies per 100 {choices[0].c.dungeonsPerHour > 0 ? "runs" : "kills"}.
-          {choices.some(r => r.savings.length) ? " Savings are relative to the fastest loadout." : null}
+          Estimated supplies{per}.
+          {compare ? " Hover or focus a value to compare with the fastest loadout." : null}
         </p>
       )}
       <ol className="csim-candidates">
-        {choices.map(({ key, c, pace, costs, savings }, i) => (
-          <li key={key} className={c.deathsPerHour > 0 ? "csim-candidate csim-candidate--dies" : "csim-candidate"}>
-            <div className="csim-candidate-head">
-              <strong>{pace.toFixed(1)} {c.dungeonsPerHour > 0 ? "runs/h" : "kills/h"}</strong>
-              {i === 0 && c.deathsPerHour === 0 && pace > 0 ? <span className="csim-fastest">Fastest</span> : null}
-              {savings.map(label => <span className="csim-saving" key={label}>{label}</span>)}
-              <span className="csim-stance">
-                {c.stance.name}
-                {c.spell ? ` · ${c.spell.name}` : ""}
-              </span>
-              {c.deathsPerHour > 0 ? <span className="risk-text--deadly">dies {n(c.deathsPerHour)}/h</span> : null}
-              <button type="button" className="btn btn--small" onClick={() => onUse(c)}>
-                Use this
-              </button>
-            </div>
-            <CandidateGear c={c} />
-            <div className="csim-costs" title={c.used.map(u => u.item.name + " × " + n(u.perHour) + "/h").join("\n")}>
-              {pace > 0 ? costs.filter(x => x.amount > 0).map(x =>
-                <span key={x.label}>{x.amount < 0.01 ? "<0.01" : n(x.amount)} {x.label}</span>
-              ) : null}
-              {pace > 0 && costs.every(x => x.amount === 0) ? <span>No supplies used</span> : null}
-            </div>
-            <div className="csim-metrics">
-              {c.dungeonsPerHour > 0 ? <span>{n(c.killsPerHour)} kills/h</span> : null}
-              <span>{formatNumber(Math.round(c.xpPerHour))} XP/h</span>
-              <span>{formatNumber(Math.round(c.damageTakenPerHour))} HP lost/h</span>
-              {c.ammoPerHour > 0 ? <span>{n(c.ammoPerHour)} ammo/h</span> : null}
-            </div>
-          </li>
-        ))}
+        {choices.map(({ key, c, pace, costs, savings }, i) => {
+          const base = compare && i > 0 ? fastest : undefined;
+          const items = c.used.map(u => u.item.name + " × " + n(u.perHour) + "/h").join("\n");
+          return (
+            <li key={key} className={c.deathsPerHour > 0 ? "csim-candidate csim-candidate--dies" : "csim-candidate"}>
+              <div className="csim-candidate-head">
+                <strong>
+                  <LoadoutStat value={pace} baseline={base?.pace} unit={dungeon ? "runs/h" : "kills/h"} format={v => v.toFixed(1)} />
+                </strong>
+                {i === 0 && c.deathsPerHour === 0 && pace > 0 ? <span className="csim-fastest">Fastest</span> : null}
+                {savings.map(label => <span className="csim-saving" key={label}>{label}</span>)}
+                <span className="csim-stance">
+                  {c.stance.name}
+                  {c.spell ? ` · ${c.spell.name}` : ""}
+                </span>
+                {c.deathsPerHour > 0 ? <span className="risk-text--deadly">dies {n(c.deathsPerHour)}/h</span> : null}
+                <button type="button" className="btn btn--small" onClick={() => onUse(c)}>
+                  Use this
+                </button>
+              </div>
+              <CandidateGear c={c} />
+              <div className="csim-costs">
+                {pace > 0 ? costs.map(({ amount, label }, index) => {
+                  const baseline = base?.costs[index].amount;
+                  return amount > 0 || baseline ? (
+                    <LoadoutStat key={label} value={amount} baseline={baseline} unit={label} per={per} lowerIsBetter details={items} />
+                  ) : null;
+                }) : null}
+                {pace > 0 && costs.every(x => x.amount === 0) && !base?.costs.some(x => x.amount > 0) ? <span>No supplies used</span> : null}
+              </div>
+              <div className="csim-metrics">
+                {dungeon ? <LoadoutStat value={c.killsPerHour} baseline={base?.c.killsPerHour} unit="kills/h" /> : null}
+                <LoadoutStat value={c.xpPerHour} baseline={base?.c.xpPerHour} unit="XP/h" format={v => formatNumber(Math.round(v))} />
+                <LoadoutStat value={c.damageTakenPerHour} baseline={base?.c.damageTakenPerHour} unit="HP lost/h" lowerIsBetter format={v => formatNumber(Math.round(v))} />
+                {c.ammoPerHour > 0 || base?.c.ammoPerHour ? (
+                  <LoadoutStat value={c.ammoPerHour} baseline={base?.c.ammoPerHour} unit="ammo/h" lowerIsBetter />
+                ) : null}
+              </div>
+            </li>
+          );
+        })}
       </ol>
     </div>
   );

@@ -9,6 +9,23 @@ const resources = [
   ["prayerPointsPerHour", "prayer points"],
 ] as const;
 
+const difference = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
+const smallDifference = new Intl.NumberFormat("en-US", { maximumSignificantDigits: 2 });
+
+/** Arrows describe the tradeoff. The tooltip keeps the actual numerical sign. */
+export function loadoutDelta(value: number, baseline: number | undefined, lowerIsBetter = false) {
+  if (baseline == null) return;
+  const delta = value - baseline;
+  if (Math.abs(delta) < 1e-9) return;
+  const sign = delta < 0 ? "−" : "+";
+  const signed = (amount: number) => sign + (amount < 0.01 ? smallDifference : difference).format(amount);
+  return {
+    better: lowerIsBetter ? delta < 0 : delta > 0,
+    change: signed(Math.abs(delta)),
+    percent: baseline > 0 ? signed(100 * Math.abs(delta) / baseline) + "%" : undefined,
+  };
+}
+
 function loadoutKey(c: OptimizeCandidate) {
   return JSON.stringify([
     c.stance.id, c.spell?.id, c.imbuement?.id, c.prayers.map(p => p.id).sort(),
