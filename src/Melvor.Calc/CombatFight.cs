@@ -59,6 +59,18 @@ public sealed record RunSummary(double KillsPerHour, double DungeonsPerHour, dou
     public CombatChances? Chances { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public CombatReplay? Replay { get; init; }
+
+    // Spell and imbuement may draw from the same stack. The tally already
+    // includes both withdrawals and any preservation rolls.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public double RunesPerHour => Replay is { } r
+        ? r.Runes.Concat(r.ImbuementRunes).Select(x => x.ItemId).Distinct().Sum(id => UsedPerHour.GetValueOrDefault(id))
+        : 0;
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public double ConsumablesPerHour => Replay is { } r
+        ? r.Charges.Where(id => id != r.Ammo).Sum(id => UsedPerHour.GetValueOrDefault(id))
+        : 0;
 }
 
 /// <summary>Final-wave kills from the measured runs. The denominator includes earlier waves and restarts.</summary>

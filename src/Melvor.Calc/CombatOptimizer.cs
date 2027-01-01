@@ -282,7 +282,7 @@ public static partial class CombatOptimizer
         Dictionary<string, string> gear, string stance, string? spell,
         bool slayerTask, IReadOnlyDictionary<string, IReadOnlyList<string>>? slayerTargets,
         TrainingObjective? objective, int? bigHitAt, Dictionary<string, double>? dotPerSecond, ref int screened,
-        bool evades = false, BoostBasis? boost = null, bool splitPrayerHits = false, HitBoost? hitBoost = null)
+        bool evades = false, BoostBasis? boost = null, bool splitPrayerHits = false, HitBoost? hitBoost = null, EncounterScreen? screen = null)
     {
         Interlocked.Increment(ref screened);
         var data = pool.Data;
@@ -367,7 +367,9 @@ public static partial class CombatOptimizer
                 hopeless = true;
                 dark += Math.Max(0, p.DarknessPenalty - (CombatModel.MaxDarkness - 1));
             }
-            double killSec = attacks * p.AttackInterval / 1000;
+            double killSec = screen is not null && hit > 0 && !blind
+                ? screen.BoostedSeconds(worn, spell, p, e, m, hit)
+                : attacks * p.AttackInterval / 1000;
             double spawn = Math.Max(3000 * (1 + m.QueryTotal("MelvorBase:CombatAction", "PercentSpawnInterval", SpawnCtx))
                 + m.QueryTotal("MelvorBase:CombatAction", "FlatSpawnInterval", SpawnCtx), 250) / 1000;
             double q = CombatModel.Immune(e, p, m) ? 0 : CombatModel.HitChance(e, p, m);

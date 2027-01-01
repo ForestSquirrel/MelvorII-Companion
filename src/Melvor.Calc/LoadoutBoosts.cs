@@ -82,7 +82,7 @@ public static partial class CombatOptimizer
     private static PrayerEstimate[] RankPrayerSets(OptimizerInput input, EncounterPick pick,
         PreparedOptimizerPool pool, PreparedFight fight, OptimizerSlot[] slots, HashSet<string> relevant, int limit = int.MaxValue,
         PrayerEstimate[]? singles = null, BoostBasis? boost = null, Dictionary<string, string>? fixedPrayers = null,
-        TrainingObjective? objective = null)
+        TrainingObjective? objective = null, EncounterScreen? screen = null)
     {
         if (relevant.Count == 0) return [];
         var gear = boost is null ? new Dictionary<string, string>(pick.Equipment) : new();
@@ -111,7 +111,7 @@ public static partial class CombatOptimizer
                 if (hitBoost is not null) hitBoost.Peak = 0;
                 var score = ScoreCore(pool, fight, pool.CombatBase, fightBases, gear, pick.Stance, pick.Spell,
                     input.SlayerTask, input.SlayerTargets, objective, input.BigHitAt, null, ref screened,
-                    boost: boost, splitPrayerHits: objective is not null, hitBoost: hitBoost);
+                    boost: boost, splitPrayerHits: objective is not null, hitBoost: hitBoost, screen: screen);
                 estimates.Add(new(selected.ToArray(), score.Kph, score.Taken, hitBoost?.Peak ?? 0));
                 return;
             }

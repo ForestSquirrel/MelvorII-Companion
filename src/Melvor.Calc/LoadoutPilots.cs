@@ -83,11 +83,14 @@ internal sealed class PilotBudget(PilotMatchup matchup, int limit)
         if (matchup.Grade != "ahead" || matchup.Guard || picks.Count == 0) return picks;
         double best = picks[0].EstimatedKph;
         var stances = new HashSet<string>();
+        var weapons = new HashSet<string?>();
         var boosted = picks.FirstOrDefault(p => p.Imbuement is not null);
         return picks.Where((p, i) =>
         {
             bool first = stances.Add(p.Stance);
-            return i < 6 || p.EstimatedKph >= .97 * best ||
+            bool newWeapon = weapons.Add(p.Equipment.GetValueOrDefault(CombatOptimizer.WeaponSlotId));
+            // Repeated stances of one weapon can otherwise crowd out its competitors.
+            return i < 6 || p.EstimatedKph >= .97 * best || newWeapon && i < 10 && p.EstimatedKph >= .90 * best ||
                 p.EstimatedKph >= .65 * best && (first || p.Imbuement is null && p.Equipment == boosted?.Equipment);
         }).ToArray();
     }

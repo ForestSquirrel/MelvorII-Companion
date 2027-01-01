@@ -198,7 +198,17 @@ public static partial class CombatOptimizer
                         d.Negation, d.Factor, d.Armour, minimum);
                 }
             }
-            double hits = CombatModel.ExpectedHits(on, off, breaks, d.Armour, d.Ward, d.Hp);
+            // A breaking strike still pays armour. Through the first break we expect
+            // 1 / breaks hits at the armoured mean, not a free unarmoured last hit.
+            // Cap that phase at death, then allow half a hit for overkill.
+            double hits;
+            if (d.Armour > 0 && d.Ward == 0 && on > 0 && breaks > 0)
+            {
+                double protectedHits = Math.Min(d.Hp / on, 1 / breaks);
+                hits = protectedHits + Math.Max(0, d.Hp - protectedHits * on) / off;
+                hits += Math.Min(.5, Math.Max(0, hits - 1));
+            }
+            else hits = CombatModel.ExpectedHits(on, off, breaks, d.Armour, d.Ward, d.Hp);
             return _profiles[(d, table)] = (hits, breaks, qualifying);
         }
 
@@ -215,6 +225,19 @@ public static partial class CombatOptimizer
         private static double SpawnTime(ModifierSet mods) => Math.Max(250, (int)(3000 * (1 +
             mods.QueryTotal("MelvorBase:CombatAction", "PercentSpawnInterval", SpawnCtx)) +
             mods.QueryTotal("MelvorBase:CombatAction", "FlatSpawnInterval", SpawnCtx)));
+
+        // A prayer can push an attack over the armour break threshold. Use
+        // the actual special attack mix and hit spacing at the boosted stats.
+        internal double BoostedSeconds(Dictionary<string, string> gear, string? spell, CombatantStats p,
+            CombatantStats e, ModifierSet mods, double chance)
+        {
+            var profile = new DamageProfile(p.MinHit, p.MaxHit, p.CritChance, p.CritMultiplier, e.DamageNegationChance,
+                CombatModel.DamageFactor(p, e, mods, p.Setup.DamageTypeId), e.Armour, e.MaxWard, e.MaxHitpoints);
+            var table = Strikes(gear, spell, p.Setup.StanceId);
+            if (table.Hits <= 0) return double.PositiveInfinity;
+            var (hits, _, _) = Estimate(profile, table);
+            return Math.Max(1, hits / (chance * table.Hits)) * (p.AttackInterval + table.Delay) / 1000;
+        }
 
         internal void Consider(Dictionary<string, string> gear, string? spell, string stance, DamageProfile profile,
             double chance, double interval, ModifierSet mods)

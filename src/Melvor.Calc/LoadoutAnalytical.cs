@@ -415,6 +415,8 @@ public static partial class CombatOptimizer
         Parallel.For(0, candidates.Length, options, i =>
         {
             var pick = candidates[i];
+            var screen = source.Armour > 0 && source.Ward == 0 && input.BigHitAt is null && objective is null
+                ? new EncounterScreen(source, 0) : null;
             var boost = reuseBoosts ? new BoostBasis(pool, pick) : null;
             var gear = boost is null ? new Dictionary<string, string>(pick.Equipment) : new();
             foreach (var (slot, id) in fixedPrayers) gear[slot] = id;
@@ -426,7 +428,7 @@ public static partial class CombatOptimizer
             var hitBoost = input.BigHitAt is null ? null : new HitBoost();
             double Rate() => ScoreCore(pool, fight, pool.CombatBase, bases, gear, pick.Stance, pick.Spell,
                 input.SlayerTask, input.SlayerTargets, null, input.BigHitAt, null, ref count, boost: boost,
-                hitBoost: hitBoost).Kph;
+                hitBoost: hitBoost, screen: screen).Kph;
             void TryBelt(IReadOnlyDictionary<string, string> belt)
             {
                 foreach (var (slot, item) in belt) gear[ToolbeltPrefix + slot] = item;
@@ -470,13 +472,13 @@ public static partial class CombatOptimizer
             }
             pick = pick with { Toolbelt = chosen };
             var singles = RankPrayerSets(input, pick, pool, fight, prayerSlots, relevant,
-                limit: 1, boost: boost, fixedPrayers: fixedPrayers, objective: prayerObjective);
+                limit: 1, boost: boost, fixedPrayers: fixedPrayers, objective: prayerObjective, screen: screen);
             var subset = prayerSlots.SelectMany(s => singles.Select(x => x.Prayers[0]).Where(s.Pool.Contains).Take(4)).ToHashSet();
             if (hitBoost is not null)
                 foreach (var single in singles.OrderByDescending(s => s.Peak).Take(prayerSlots.Length))
                     subset.Add(single.Prayers[0]);
             var sets = RankPrayerSets(input, pick, pool, fight, prayerSlots, subset,
-                singles: singles, boost: boost, fixedPrayers: fixedPrayers, objective: prayerObjective);
+                singles: singles, boost: boost, fixedPrayers: fixedPrayers, objective: prayerObjective, screen: screen);
             var top = sets.FirstOrDefault();
             string[] prayers = [.. fixedPrayers.Values];
             if (top is not null && (prayerObjective is not null || top.Score > best))
@@ -492,10 +494,11 @@ public static partial class CombatOptimizer
                 .Where(x => x is not null).Select(x => x!)
                 .OrderByDescending(x => x.Json.GetProperty("Bonuses").TryGetProperty("CombatEffect", out var effects)
                     ? effects.EnumerateArray().Sum(e => ActionCtx.Num(e, "Chance")) : 0).FirstOrDefault();
-            // The gear estimate accounts for hit spacing and special attacks. Apply the
-            // relative change from the same direct model on both sides of the comparison.
+            // Against armour the boost pass already includes specials and hit spacing.
+            // Elsewhere apply its relative change to the original gear estimate.
             if (hitRates is not null) hitRates[i] = best;
-            double estimate = hitRates is null && initial > 0 ? pick.InitialKph * best / initial : pick.InitialKph;
+            double estimate = screen is not null ? best
+                : hitRates is null && initial > 0 ? pick.InitialKph * best / initial : pick.InitialKph;
             picks[i] = new(pick.Stance, pick.Spell, new Dictionary<string, string>(pick.Equipment), chosen, prayers, input.Pinned.GetValueOrDefault(ImbuementKey, imb?.Id), estimate);
             // More frequent crits and a higher maximum hit can trade places
             // once special attacks and enemy effects enter the simulation.

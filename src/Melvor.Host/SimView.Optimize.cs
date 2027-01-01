@@ -48,7 +48,11 @@ public sealed record OptimizeCandidateDto(
     IReadOnlyDictionary<string, string> Equipment, IReadOnlyList<ObjectRefDto> Items, ObjectRefDto Stance, ObjectRefDto? Spell,
     IReadOnlyDictionary<string, string> Toolbelt, IReadOnlyList<ObjectRefDto> ToolbeltItems, IReadOnlyList<ObjectRefDto> Prayers, ObjectRefDto? Imbuement,
     double KillsPerHour, double DungeonsPerHour, double XpPerHour, double DamageTakenPerHour, double FoodPerHour, double AmmoPerHour,
-    double DeathsPerHour, double PrayerPointsPerHour, IReadOnlyList<ItemRateDto> Used, IReadOnlyList<ObjectRefDto> NotOwned);
+    double DeathsPerHour, double PrayerPointsPerHour, IReadOnlyList<ItemRateDto> Used, IReadOnlyList<ObjectRefDto> NotOwned)
+{
+    public double RunesPerHour { get; init; }
+    public double ConsumablesPerHour { get; init; }
+}
 
 public sealed record OptimizeResultDto(IReadOnlyList<OptimizeCandidateDto> Best, int Screened, int Simulated, double Ms, IReadOnlyList<string> Notes);
 
@@ -103,7 +107,7 @@ internal sealed partial class SimView
             var cached = Interlocked.Exchange(ref _lastSearch, null);
             if (cached is null || !ReferenceEquals(cached.Snapshot, snapshot) || cached.Key != key)
                 cached = new(snapshot, key, new(ctx.Player, Catalog), PreparedOptimizerPool.Build(ctx.Input));
-            result = cached.Search.Find(ctx.Input, cached.Pool, null, false, cancel, progress);
+            result = cached.Search.Find(ctx.Input, cached.Pool, null, false, cancel, progress, alternatives: true);
             if (ReferenceEquals(save?.Current, snapshot)) Interlocked.CompareExchange(ref _lastSearch, cached, null);
         }
         notes.AddRange(result.Notes);
@@ -355,7 +359,11 @@ internal sealed partial class SimView
         c.Run.KillsPerHour, c.Run.DungeonsPerHour, c.Run.XpPerHour, c.Run.DamageTakenPerHour, c.Run.FoodPerHour, c.AmmoPerHour,
         c.Run.DeathsPerHour, c.Run.PrayerPointsPerHour,
         c.Run.UsedPerHour.Where(kv => Data.Get("Item", kv.Key) is not null).Select(kv => new ItemRateDto(Item(kv.Key), kv.Value, 1, 1, "used")).ToList(),
-        owned is null ? [] : c.Equipment.Values.Concat(c.Toolbelt.Values).Where(id => !owned.Contains(id)).Select(Item).ToList());
+        owned is null ? [] : c.Equipment.Values.Concat(c.Toolbelt.Values).Where(id => !owned.Contains(id)).Select(Item).ToList())
+    {
+        RunesPerHour = c.Run.RunesPerHour,
+        ConsumablesPerHour = c.Run.ConsumablesPerHour,
+    };
 
     private OptimizerContext PrepareOptimizer(OptimizeRequest req, GameObject enemy, GameObject? area, WorldSnapshot? world = null)
     {

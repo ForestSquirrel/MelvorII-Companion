@@ -11,7 +11,7 @@ public sealed class EnemyLoadouts(PlayerState player, LoadoutCatalog catalog)
     private readonly LightSearch _search = new();
 
     public OptimizerResult Find(OptimizerInput input, PreparedOptimizerPool pool, IReadOnlySet<string>? excluded,
-        bool idle, CancellationToken cancel, Action<OptimizerProgress>? progress)
+        bool idle, CancellationToken cancel, Action<OptimizerProgress>? progress, bool alternatives = false)
     {
         cancel.ThrowIfCancellationRequested();
         progress?.Invoke(new("screening", 0, 1));
@@ -23,7 +23,7 @@ public sealed class EnemyLoadouts(PlayerState player, LoadoutCatalog catalog)
         progress?.Invoke(new("screening", 1, 1));
         cancel.ThrowIfCancellationRequested();
         progress?.Invoke(new("simulating", 0, ranking.Picks.Count));
-        var runs = _search.Measure(input, pool, player, ranking.Picks, jobs, cancel);
+        var runs = _search.Measure(input, pool, player, ranking.Picks, jobs, cancel, alternatives: alternatives);
         cancel.ThrowIfCancellationRequested();
         progress?.Invoke(new("simulating", ranking.Picks.Count, ranking.Picks.Count));
 

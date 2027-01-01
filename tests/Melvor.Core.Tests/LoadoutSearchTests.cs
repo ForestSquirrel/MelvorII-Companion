@@ -385,6 +385,65 @@ public class LoadoutSearchTests
         Assert.Empty(Assert.Single(CombatOptimizer.InspectPools(locked).Branches).Sets);
     }
 
+    [Fact]
+    public void Ahead_pilots_keep_a_competitive_weapon_after_several_variants_of_one_weapon()
+    {
+        var budget = new PilotBudget(new("ahead", null, null, null, 50, false, 1, 1, "Sword"), 32);
+        LoadoutPick Pick(string weapon, int i) => new("Slash", null,
+            new Dictionary<string, string> { [Weapon] = weapon, [Body] = $"Body{i}" },
+            new Dictionary<string, string>(), [], null, 100 - i);
+        var picks = Enumerable.Range(0, 7).Select(i => Pick("Sword", i)).ToList();
+        picks.Add(Pick("Dagger", 8));
+        picks.Add(Pick("Club", 15));
+        var first = budget.First(picks);
+        Assert.Contains(picks[7], first);
+        Assert.DoesNotContain(picks[6], first);
+        Assert.DoesNotContain(picks[8], first);
+    }
+
+    [Fact]
+    public void Per_resource_totals_use_actual_withdrawals_and_count_a_shared_rune_once()
+    {
+        var empty = new Dictionary<string, double>();
+        var used = new Dictionary<string, double> { ["Air"] = 20, ["Fire"] = 5, ["Bolt"] = 15, ["Potion"] = 3 };
+        var run = new RunSummary(1, 0, 0, empty, 0, 0, 0, 0, used, empty, empty, 1, null)
+        {
+            Replay = new CombatReplay(null!, 0)
+            {
+                Runes = [new("Air", 1)], ImbuementRunes = [new("Air", 2), new("Fire", 1)],
+                Ammo = "Bolt", Charges = ["Potion", "Bolt"],
+            },
+        };
+        Assert.Equal(25, run.RunesPerHour);
+        Assert.Equal(3, run.ConsumablesPerHour);
+    }
+
+    [GameDataFact]
+    public void Combat_sim_confirms_distinct_stances_with_a_pinned_weapon()
+    {
+        var data = TestEnv.Data;
+        var player = new PlayerState(SaveFile.Parse(SaveFile.Decompress(FormatTests.SyntheticSave())), data);
+        const string sword = "MelvorBase:IronSword";
+        var input = Input(data, new OptimizerSlot(Weapon, Weapon, [sword])) with
+        {
+            Pinned = new Dictionary<string, string?> { [Weapon] = sword },
+            Enemy = data.Get("Enemy", "MelvorBase:Golbin")!, Stance = null, Style = "MelvorBase:Melee",
+            Food = "MelvorBase:Shrimp",
+        };
+        input.BaseMods.Add(new("Test", "Auto-eat"), JsonSerializer.SerializeToElement(new
+        {
+            Global = new[] { new { StatGroup = "GlobalFlatAutoEatThreshold", Value = .5 } },
+        }));
+        var pool = PreparedOptimizerPool.Build(input);
+        LoadoutPick Pick(string stance) => new("MelvorBase:" + stance, null,
+            new Dictionary<string, string> { [Weapon] = sword }, new Dictionary<string, string>(), [], null, 600);
+        var search = new LightSearch(32) { Assessment = new("ahead", null, null, null, 50, false, 1, 1, sword) };
+        var result = search.Measure(input, pool, player, [Pick("Slash"), Pick("Stab"), Pick("Block")], 1, alternatives: true);
+        Assert.Equal(3, result.Candidates.Select(c => c.Stance).Distinct().Count());
+        Assert.All(result.Candidates, c => Assert.Equal(sword, c.Equipment[Weapon]));
+        Assert.Equal(result.Candidates.Max(c => c.Run.KillsPerHour), result.Candidates[0].Run.KillsPerHour);
+    }
+
     [GameDataFact]
     public void Short_pilot_upset_allows_one_analytical_challenger_even_on_the_same_weapon()
     {

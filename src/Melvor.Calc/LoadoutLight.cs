@@ -31,7 +31,7 @@ public sealed partial class LightSearch(int pilotKills = 32)
             : new CombatEngine(CombatOptimizer.PickSetup(input, picks[0]), 1).Matchup(picks[0]);
 
     internal Measurement Measure(OptimizerInput input, PreparedOptimizerPool pool, PlayerState player,
-        IReadOnlyList<LoadoutPick> picks, int jobs, CancellationToken cancel = default, bool resources = true)
+        IReadOnlyList<LoadoutPick> picks, int jobs, CancellationToken cancel = default, bool resources = true, bool alternatives = false)
     {
         var parallel = new ParallelOptions { CancellationToken = cancel, MaxDegreeOfParallelism = jobs };
         var matchup = Assessment ?? Assess(input, picks);
@@ -132,19 +132,18 @@ public sealed partial class LightSearch(int pilotKills = 32)
         static string? Weapon(Trial t) => t.Pick.Equipment.GetValueOrDefault(CombatOptimizer.WeaponSlotId);
         var rival = clean.Length > 1 ? clean.Skip(1).FirstOrDefault(t => Weapon(t) != Weapon(clean[0])) : null;
         bool close = rival is not null && rival.Short.KillsPerHour >= .97 * clean[0].Short.KillsPerHour;
-        bool shorten = !close && budget.AllowShortLeader;
+        bool shorten = !alternatives && !close && budget.AllowShortLeader;
         Confirm(clean.Take(1), shorten);
-        // On a disappointing confirmation, try at most one challenger.
+        // On a disappointing confirmation, try the projected leader or a close rival.
         // On death, try at most two other survivors.
         if (clean.Length > 0 && clean[0].Candidate is { } first)
         {
-            // Eight lucky kills can put a weaker outfit well outside the 3% tie
-            // window. Give the analytical favorite priority if its own pilot
-            // beats the confirmed pace, even when it uses the same weapon.
+            // A noisy eight-kill pilot can put the projected leader outside the
+            // tie window. Recheck it against the confirmed pace with 5% slack.
             if (budget.CheckProjection &&
                 clean.MaxBy(t => t.Pick.EstimatedKph) is { } projected &&
                 projected.Pick.EstimatedKph > clean[0].Pick.EstimatedKph &&
-                projected.Short.KillsPerHour > first.Run.KillsPerHour)
+                projected.Short.KillsPerHour >= .95 * first.Run.KillsPerHour)
                 Confirm([projected], shorten);
             else if (close && rival is not null
                 && first.Run.KillsPerHour < rival.Short.KillsPerHour)
@@ -154,6 +153,18 @@ public sealed partial class LightSearch(int pilotKills = 32)
         {
             Confirm(clean.Skip(1).DistinctBy(Weapon).Take(2));
         }
+        // An eight-kill pilot is noisy. When only the stance changes, give the
+        // better projected stance its own confirmation even if the global
+        // analytical favourite was a different weapon.
+        if (budget.CheckProjection && confirmed.MaxBy(t => t.Candidate?.Run.KillsPerHour ?? 0) is { Candidate: { } measured } lead)
+        {
+            var better = clean.Where(t => t.Pick.EstimatedKph > lead.Pick.EstimatedKph &&
+                t.Pick.Stance != lead.Pick.Stance && SameLoadoutExceptStance(t.Pick, lead.Pick)).MaxBy(t => t.Pick.EstimatedKph);
+            if (better is not null) Confirm([better], shorten);
+            else if (clean.FirstOrDefault(t => !confirmed.Contains(t) && Weapon(t) != Weapon(lead) &&
+                t.Short.KillsPerHour > measured.Run.KillsPerHour) is { } next)
+                Confirm([next], shorten);
+        }
         if (!resources) return Result();
 
         OptimizerCandidate? retrySeed = null;
@@ -162,6 +173,26 @@ public sealed partial class LightSearch(int pilotKills = 32)
             // A slower stance can avoid a whole chain of supplies. Compare
             // per kill and confirm a few alternatives on independent runs.
             var savers = new List<Trial>();
+            if (alternatives)
+            {
+                // Use both short-run and analytical evidence. Rerank only by
+                // measured results after all finalists have been confirmed.
+                var competitive = clean.Where(t => t.Short.KillsPerHour >= .75 * leader.Run.KillsPerHour).ToArray();
+                savers.AddRange(competitive.OrderByDescending(t => t.Short.KillsPerHour * t.Pick.EstimatedKph).Take(3));
+                foreach (var group in competitive.GroupBy(t => pool.Meta.Stances[t.Pick.Stance].StyleId))
+                    savers.Add(group.First());
+                // A bolt, a rune and a potion aren't interchangeable. Let each
+                // resource nominate a finalist. Confirm deduplicates the batch.
+                void Save(double current, Func<RunSummary, double> rate)
+                {
+                    if (current <= 0 || competitive.MinBy(t => rate(t.Short) / t.Short.KillsPerHour) is not { } cheap) return;
+                    if (rate(cheap.Short) / cheap.Short.KillsPerHour < current / leader.Run.KillsPerHour)
+                        savers.Add(cheap);
+                }
+                Save(leader.AmmoPerHour, r => r.Replay?.Ammo is { } id ? r.UsedPerHour.GetValueOrDefault(id) : 0);
+                Save(leader.Run.RunesPerHour, r => r.RunesPerHour);
+                Save(leader.Run.ConsumablesPerHour, r => r.ConsumablesPerHour);
+            }
             if (clean.Where(t => t.Short.UsedPerHour.Values.All(q => q <= 0))
                 .MaxBy(t => t.Short.KillsPerHour) is { } free) savers.Add(free);
             if (leader.Run.FoodPerHour > 0 && clean.MinBy(t => t.Short.FoodPerHour / t.Short.KillsPerHour) is { } light)
@@ -208,6 +239,11 @@ public sealed partial class LightSearch(int pilotKills = 32)
         }
         return Result(retrySeed);
     }
+
+    private static bool SameLoadoutExceptStance(LoadoutPick a, LoadoutPick b) =>
+        a.Spell == b.Spell && a.Imbuement == b.Imbuement && a.Prayers.SequenceEqual(b.Prayers) &&
+        a.Equipment.Count == b.Equipment.Count && a.Equipment.All(p => b.Equipment.GetValueOrDefault(p.Key) == p.Value) &&
+        a.Toolbelt.Count == b.Toolbelt.Count && a.Toolbelt.All(p => b.Toolbelt.GetValueOrDefault(p.Key) == p.Value);
 
     private IEnumerable<LoadoutPick> Defensive(OptimizerInput input, PreparedOptimizerPool pool,
         PlayerState player, LoadoutPick basis, ParallelOptions parallel)

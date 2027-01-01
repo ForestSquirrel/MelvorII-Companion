@@ -13,6 +13,7 @@ import { IconPicker } from "../components/IconPicker";
 import { ItemIcon } from "../components/ItemIcon";
 import { combatRequestOf, getCombatLoadout, setCombatLoadout, useCombatLoadout } from "../data/combatLoadout";
 import type { CombatLoadoutState } from "../data/combatLoadout";
+import { loadoutResults } from "../data/loadoutResults";
 import { useGameData } from "../data/GameDataContext";
 import { useFetch } from "../data/useFetch";
 import { formatNumber, SKILL_CAP, VIRTUAL_CAP } from "../lib/format";
@@ -154,6 +155,7 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
   const [nonConsumable, setNonConsumable] = useState(false);
   const bestJob = usePolledJob(BEST_JOB);
   const best = bestJob.status?.result;
+  const choices = loadoutResults(best?.best ?? []);
   const bestBusy = bestJob.busy;
   const [tab, setTab] = useState<"sim" | "best" | "train" | "slayer" | "enemies">("sim");
   const training = useTrainingJob();
@@ -422,7 +424,7 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
                 {bestBusy ? (
                   <span className="tab-count">{bestJob.status ? jobPercent(bestJob.status.fraction) : "…"}</span>
                 ) : best ? (
-                  <span className="tab-count">{best.best.length}</span>
+                  <span className="tab-count">{choices.length}</span>
                 ) : null}
               </button>
               <button type="button" role="tab" aria-selected={tab === "train"} className={tab === "train" ? "tab tab--active" : "tab"} onClick={() => setTab("train")}>
@@ -452,7 +454,7 @@ function CombatSimBody({ equipment, version }: { equipment: EquipmentState; vers
                 <Targets targets={result?.targets ?? targets.value ?? []} ran={!!result} />
               </div>
             ) : tab === "best" ? (
-              <BestLoadoutResults status={bestJob.status} busy={bestBusy} onUse={use} />
+              <BestLoadoutResults status={bestJob.status} choices={choices} busy={bestBusy} onUse={use} />
             ) : tab === "train" ? (
               <CombatTraining
                 job={training}
@@ -634,9 +636,9 @@ function BestLoadout({
         <p className="sim-hint">
           {pinCount ? `${pinCount} pinned · ` : "Pin a loadout cell (its pin icon, on the left) to keep it as it is. "}
           {allPrayersPinned ? "Both prayers are pinned. " : ""}
-          Ranked by {dungeon ? "dungeon runs" : "kills"} per hour, then HP lost per hour, then ammo used per hour; loadouts that die come last.
-          Food, runes, ammo, potions and prayer points are assumed not to run out. Prayers and imbuements come from the ones you
-          unlocked; "If I farm a bit" also counts items you can get whose ingredients you have or can get.
+          Compare the fastest {dungeon ? "dungeon runs" : "kills"} per hour and options that use fewer supplies.
+          The search assumes supplies last and uses unlocked prayers and imbuements.
+          “If I farm a bit” also includes items you can obtain.
         </p>
         {busy ? (
           <button type="button" className="btn csim-find" data-help="csim.find" onClick={onCancel}>
@@ -654,7 +656,12 @@ function BestLoadout({
 }
 
 /** The finder's ranked loadouts. */
-function BestLoadoutResults({ status, busy, onUse }: { status?: JobStatus<OptimizeResult>; busy: boolean; onUse: (c: OptimizeCandidate) => void }) {
+function BestLoadoutResults({ status, choices, busy, onUse }: {
+  status?: JobStatus<OptimizeResult>;
+  choices: ReturnType<typeof loadoutResults>;
+  busy: boolean;
+  onUse: (c: OptimizeCandidate) => void;
+}) {
   const result = status?.result;
   const progress =
     status && !status.finished ? (
@@ -680,28 +687,41 @@ function BestLoadoutResults({ status, busy, onUse }: { status?: JobStatus<Optimi
       <p className="sim-hint">
         {formatNumber(result.screened)} loadouts screened, {result.simulated} simulated in {(result.ms / 1000).toFixed(1)} s. {result.notes.join(" ")}
       </p>
-      {result.best.length === 0 ? <p className="empty-inline">Nothing found for these choices.</p> : null}
+      {choices.length === 0 ? <p className="empty-inline">Nothing found for these choices.</p> : (
+        <p className="sim-hint" data-help="csim.savings">
+          Estimated supplies per 100 {choices[0].c.dungeonsPerHour > 0 ? "runs" : "kills"}.
+          {choices.some(r => r.savings.length) ? " Savings are relative to the fastest loadout." : null}
+        </p>
+      )}
       <ol className="csim-candidates">
-        {result.best.map((c, i) => (
-          <li key={i} className={c.deathsPerHour > 0 ? "csim-candidate csim-candidate--dies" : "csim-candidate"}>
+        {choices.map(({ key, c, pace, costs, savings }, i) => (
+          <li key={key} className={c.deathsPerHour > 0 ? "csim-candidate csim-candidate--dies" : "csim-candidate"}>
             <div className="csim-candidate-head">
-              <strong>
-                {c.dungeonsPerHour > 0 ? `${n(c.dungeonsPerHour)} runs/h · ` : ""}
-                {n(c.killsPerHour)} kills/h
-              </strong>
-              <span>{formatNumber(Math.round(c.xpPerHour))} XP/h</span>
-              <span>{formatNumber(Math.round(c.damageTakenPerHour))} HP lost/h</span>
-              {c.ammoPerHour > 0 ? <span>{n(c.ammoPerHour)} ammo/h</span> : null}
-              {c.deathsPerHour > 0 ? <span className="risk-text--deadly">dies {n(c.deathsPerHour)}/h</span> : null}
+              <strong>{pace.toFixed(1)} {c.dungeonsPerHour > 0 ? "runs/h" : "kills/h"}</strong>
+              {i === 0 && c.deathsPerHour === 0 && pace > 0 ? <span className="csim-fastest">Fastest</span> : null}
+              {savings.map(label => <span className="csim-saving" key={label}>{label}</span>)}
               <span className="csim-stance">
                 {c.stance.name}
                 {c.spell ? ` · ${c.spell.name}` : ""}
               </span>
+              {c.deathsPerHour > 0 ? <span className="risk-text--deadly">dies {n(c.deathsPerHour)}/h</span> : null}
               <button type="button" className="btn btn--small" onClick={() => onUse(c)}>
                 Use this
               </button>
             </div>
             <CandidateGear c={c} />
+            <div className="csim-costs" title={c.used.map(u => u.item.name + " × " + n(u.perHour) + "/h").join("\n")}>
+              {pace > 0 ? costs.filter(x => x.amount > 0).map(x =>
+                <span key={x.label}>{x.amount < 0.01 ? "<0.01" : n(x.amount)} {x.label}</span>
+              ) : null}
+              {pace > 0 && costs.every(x => x.amount === 0) ? <span>No supplies used</span> : null}
+            </div>
+            <div className="csim-metrics">
+              {c.dungeonsPerHour > 0 ? <span>{n(c.killsPerHour)} kills/h</span> : null}
+              <span>{formatNumber(Math.round(c.xpPerHour))} XP/h</span>
+              <span>{formatNumber(Math.round(c.damageTakenPerHour))} HP lost/h</span>
+              {c.ammoPerHour > 0 ? <span>{n(c.ammoPerHour)} ammo/h</span> : null}
+            </div>
           </li>
         ))}
       </ol>
