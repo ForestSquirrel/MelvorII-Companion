@@ -1402,6 +1402,8 @@ export interface OptimizeCandidate {
   damageTakenPerHour: number;
   foodPerHour: number;
   ammoPerHour: number;
+  runesPerHour: number;
+  consumablesPerHour: number;
   deathsPerHour: number;
   prayerPointsPerHour: number;
   used: ItemRateInfo[];

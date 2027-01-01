@@ -7,6 +7,7 @@ using Melvor.Calc.Planning;
 using Melvor.Calc.World;
 using Melvor.Core.Data;
 using Melvor.Core.Modifiers;
+using Melvor.Core.Progress;
 using Melvor.Core.Saves;
 
 namespace Melvor.Host;
@@ -47,7 +48,11 @@ public sealed record OptimizeCandidateDto(
     IReadOnlyDictionary<string, string> Equipment, IReadOnlyList<ObjectRefDto> Items, ObjectRefDto Stance, ObjectRefDto? Spell,
     IReadOnlyDictionary<string, string> Toolbelt, IReadOnlyList<ObjectRefDto> ToolbeltItems, IReadOnlyList<ObjectRefDto> Prayers, ObjectRefDto? Imbuement,
     double KillsPerHour, double DungeonsPerHour, double XpPerHour, double DamageTakenPerHour, double FoodPerHour, double AmmoPerHour,
-    double DeathsPerHour, double PrayerPointsPerHour, IReadOnlyList<ItemRateDto> Used, IReadOnlyList<ObjectRefDto> NotOwned);
+    double DeathsPerHour, double PrayerPointsPerHour, IReadOnlyList<ItemRateDto> Used, IReadOnlyList<ObjectRefDto> NotOwned)
+{
+    public double RunesPerHour { get; init; }
+    public double ConsumablesPerHour { get; init; }
+}
 
 public sealed record OptimizeResultDto(IReadOnlyList<OptimizeCandidateDto> Best, int Screened, int Simulated, double Ms, IReadOnlyList<string> Notes);
 
@@ -57,13 +62,54 @@ internal sealed partial class SimView
 
     private readonly JobSlot<JobStatusDto<OptimizeResultDto>> _optimizing = new();
 
+    private LoadoutCatalog Catalog => lk.Loadouts;
+
+    // Keep hypothetical progress local to loadout searches. A missing bank already
+    // makes every slot pool unrestricted and null Copies means unlimited stock.
+    // The ranker still needs a player to check each spell against the proposed weapon.
+    private readonly Lazy<PlayerState> _maxedPlayer = new(() => MaxedPlayer(lk.Data));
+
+    internal static PlayerState MaxedPlayer(GameData data)
+    {
+        var xp = data.OfType("SkillNavigationOption").Select(s => ActionCtx.Str(s.Json, "Entity"))
+            .OfType<string>().Concat(TrainableSkills).Distinct(StringComparer.Ordinal)
+            .ToDictionary(id => id, _ => ExperienceTable.XpForLevel(ExperienceTable.SkillCap), StringComparer.Ordinal);
+        // Include spells gated by kill counts. Never assume a staff is equipped.
+        var stats = new AllStatistics(new Dictionary<string, double>(), new Dictionary<string, Dictionary<string, double>>
+        {
+            ["MelvorBase:CombatEnemyKilled"] = data.OfType("Enemy").ToDictionary(e => e.Id, _ => (double)int.MaxValue),
+        });
+        return new PlayerState(new PlayerStateParts(xp, stats, new Dictionary<string, int>(), new HashSet<string>(),
+            new Dictionary<string, ConstellationNodes>(), new HashSet<string>(), new HashSet<string>(),
+            new Dictionary<string, int>(), [], default, new Dictionary<string, QuestProgress>(), 0), data);
+    }
+
+    // One idle session per simulator. Taking it out while in use prevents a
+    // cancelled job and its replacement from mutating the same projections.
+    private sealed record SearchCache(SaveFile? Snapshot, string Key, EnemyLoadouts Search, PreparedOptimizerPool Pool);
+    private SearchCache? _lastSearch;
+
     public OptimizeResultDto Optimize(OptimizeRequest req, CancellationToken cancel = default, Action<OptimizerProgress>? progress = null)
     {
         var clock = Stopwatch.StartNew();
         var t = Target(req.Target) ?? throw new InvalidOperationException("Pick an enemy or a dungeon.");
+        cancel.ThrowIfCancellationRequested();
+        var snapshot = save?.Current;
         var ctx = PrepareOptimizer(req, t.Enemy, t.Area);
         var notes = ctx.Notes;
-        var result = CombatOptimizer.Find(ctx.Input, cancel, progress);
+        cancel.ThrowIfCancellationRequested();
+        OptimizerResult result;
+        if (t.IsDungeon)
+            result = MultiLoadouts.Dungeon(ctx.Input, ctx.Player, Catalog, cancel, progress);
+        else
+        {
+            string key = WorldFightSearch.GearKey(ctx.Input) + "|" + req.Scope + "|" + JsonSerializer.Serialize(req.Spell);
+            var cached = Interlocked.Exchange(ref _lastSearch, null);
+            if (cached is null || !ReferenceEquals(cached.Snapshot, snapshot) || cached.Key != key)
+                cached = new(snapshot, key, new(ctx.Player, Catalog), PreparedOptimizerPool.Build(ctx.Input));
+            result = cached.Search.Find(ctx.Input, cached.Pool, null, false, cancel, progress, alternatives: true);
+            if (ReferenceEquals(save?.Current, snapshot)) Interlocked.CompareExchange(ref _lastSearch, cached, null);
+        }
         notes.AddRange(result.Notes);
         var best = result.Best.Select(c => CandidateDto(c, ctx)).ToList();
         return new OptimizeResultDto(best, result.Screened, result.Simulated, clock.Elapsed.TotalMilliseconds, notes);
@@ -98,7 +144,11 @@ internal sealed partial class SimView
     internal sealed class TaskSearch
     {
         private readonly SimView _view;
+        private readonly PlayerState? _player;
         private readonly OptimizerContext _context;
+        private readonly EnemyLoadouts? _ordinary;
+        internal OptimizerInput Input => _context.Input;
+        internal string? Warning { get; private set; }
         private readonly Dictionary<string, (OptimizerInput Input, PreparedOptimizerPool Pool)> _pools = new(StringComparer.Ordinal);
         private string? _key;
         internal string Key => _key ??= WorldFightSearch.GearKey(_context.Input);
@@ -115,6 +165,8 @@ internal sealed partial class SimView
                     if (!pins.TryAdd(slot, item)) throw new InvalidOperationException("The dungeon requires a tool in a locked slot.");
             _context = view.PrepareOptimizer(new OptimizeRequest(enemy.Id, null, "owned", false, pins, null, null, null,
                 s.Prayers, s.Imbuement, s.NonConsumableToolbelt), enemy, area, world);
+            if (world is null) _player = _context.Player;
+            if (world is null) _ordinary = new(_context.Player, view.Catalog);
             if (tasks is not null)
                 _context = _context with { Input = _context.Input with { SlayerTask = false, SlayerTargets = tasks } };
         }
@@ -136,6 +188,47 @@ internal sealed partial class SimView
                 bigHitAt, input.FinalKills, recordHits: true));
         }
 
+        internal (OptimizeCandidateDto Loadout, RunSummary Run)? SinglePrayer(GameObject enemy, GameObject? area,
+            OptimizeCandidateDto original, CancellationToken cancel)
+        {
+            var (input, pool) = Prepare("", null);
+            var slot = input.Slots.FirstOrDefault(s => s.SlotId.StartsWith(CombatOptimizer.PrayerPrefix, StringComparison.Ordinal));
+            if (slot is null || slot.Pool.Count == 0 || original.Prayers.Count > 0) return null;
+            var fight = PreparedFight.Build(input.Data, enemy, area);
+            var gear = new Dictionary<string, string>(original.Equipment);
+            foreach (var (key, tool) in original.Toolbelt) gear[CombatOptimizer.ToolbeltPrefix + key] = tool;
+            var choices = slot.Pool.Select(id => input.Data.Get("Prayer", id)).OfType<GameObject>()
+                .GroupBy(PrayerRules.BaseCost).MinBy(g => g.Key);
+            double Score(GameObject prayer)
+            {
+                cancel.ThrowIfCancellationRequested();
+                gear[slot.SlotId] = prayer.Id;
+                return CombatOptimizer.ScoreLoadout(pool, fight, new(gear, original.Stance.Id, original.Spell?.Id, 0),
+                    null, input.SlayerTask, input.SlayerTargets, out _);
+            }
+            if (choices?.MaxBy(Score) is not { } best) return null;
+            var pick = new LoadoutPick(original.Stance.Id, original.Spell?.Id, original.Equipment, original.Toolbelt,
+                [best.Id], original.Imbuement?.Id, original.KillsPerHour);
+            return Confirm(input with { Enemy = enemy, Area = area }, pick, cancel);
+        }
+
+        internal (OptimizeCandidateDto Loadout, RunSummary Run)? Confirm(OptimizerInput input, LoadoutPick pick, CancellationToken cancel)
+        {
+            var (_, pool) = Prepare("", null);
+            return Gear(EnemyLoadouts.Confirm(input, pool, pick, cancel));
+        }
+
+        internal (OptimizeCandidateDto Loadout, RunSummary Run)? FoodAlternative(GameObject enemy, GameObject? area,
+            OptimizeCandidateDto original, double foodPerCombatHour, CancellationToken cancel)
+        {
+            var (input, pool) = Prepare("", null);
+            var basis = new LoadoutPick(original.Stance.Id, original.Spell?.Id, original.Equipment, original.Toolbelt,
+                original.Prayers.Select(p => p.Id).ToArray(), original.Imbuement?.Id, original.KillsPerHour);
+            if (_player is null || LightSearch.FoodAlternative(input with { Enemy = enemy, Area = area }, pool,
+                _player, basis, foodPerCombatHour, cancel) is not { } pick) return null;
+            return Confirm(input with { Enemy = enemy, Area = area }, pick, cancel);
+        }
+
         internal TaskGear Find(GameObject enemy, GameObject? area, Action<OptimizerProgress>? progress, CancellationToken cancel,
             string? style, string? stance, int? bigHitAt, IReadOnlySet<string>? exclude, bool exploreEvades,
             int minPrayerCost = 0, bool spendPrayer = false, DungeonTarget? dungeon = null, string? guildMeasure = null)
@@ -153,17 +246,23 @@ internal sealed partial class SimView
             }
             var prepared = Prepare(key, exclude);
             var input = prepared.Input;
-            var fight = PreparedFight.Build(input.Data, enemy, area);
+            PreparedFight Fight() => PreparedFight.Build(input.Data, enemy, area);
             var options = new OptimizerSearchOptions(input.Pinned, input.Start, stance, style, input.SlayerTask, input.SlayerTargets,
                 BigHitAt: bigHitAt, StartStance: input.StartStance, StartSpell: input.StartSpell, RecordHits: true, ExploreEvades: exploreEvades,
                 MinPrayerCost: minPrayerCost, SpendPrayer: spendPrayer, GuildMeasure: guildMeasure);
             if (guildMeasure is not null && search is { } guildKey)
             {
                 if (_view._guildRuns.Count >= 24) _view._guildRuns.Clear();
-                var matching = _view._guildRuns.GetOrAdd(guildKey, _ => new(prepared.Pool, fight, options));
+                var matching = _view._guildRuns.GetOrAdd(guildKey, _ => new(prepared.Pool, Fight(), options));
                 return GuildGear(guildMeasure, matching.For(guildMeasure, cancel, progress));
             }
-            var result = CombatOptimizer.Find(prepared.Pool, fight, options, cancel, progress);
+            var request = input with { Enemy = enemy, Area = area, Style = style, Stance = stance, BigHitAt = bigHitAt };
+            bool ordinary = _ordinary is not null && dungeon is null && area?.Type != "Dungeon" &&
+                guildMeasure is null && !exploreEvades && !spendPrayer && minPrayerCost == 0;
+            var result = ordinary
+                ? _ordinary!.Find(request, prepared.Pool, exclude, true, cancel, progress)
+                : CombatOptimizer.Find(prepared.Pool, Fight(), options, cancel, progress);
+            Warning = ordinary && result.Best.Count == 0 ? result.Notes.FirstOrDefault() : null;
             if (guildMeasure is not null) return GuildGear(guildMeasure, result);
             if (dungeon is not null)
             {
@@ -189,6 +288,11 @@ internal sealed partial class SimView
                 alternatives["damage"] = Gear(WorldFightSearch.Faster(result, "damage"));
                 if (spendPrayer) alternatives["prayerPoints"] = Gear(WorldFightSearch.Faster(result, "prayerPoints"));
                 if (exploreEvades) alternatives["evades"] = Gear(WorldFightSearch.Faster(result, "evades"));
+            }
+            if (ordinary && bigHitAt is null)
+            {
+                int i = 0;
+                foreach (var other in EnemyLoadouts.Alternatives(result)) alternatives["near-" + i++] = Gear(other);
             }
             return new TaskGear(Gear(result.Best.FirstOrDefault()), alternatives);
         }
@@ -239,7 +343,8 @@ internal sealed partial class SimView
     public bool CancelOptimize(string id) => _optimizing.Cancel(id);
 
     /// <summary>The loadout search's input for one fight, and what the result's DTOs need (owned items).</summary>
-    private sealed record OptimizerContext(OptimizerInput Input, List<string> Notes, HashSet<string> Owned, bool NoSave);
+    private sealed record OptimizerContext(OptimizerInput Input, List<string> Notes, HashSet<string> Owned, bool NoSave,
+        PlayerState Player);
 
     private OptimizeCandidateDto CandidateDto(OptimizerCandidate c, OptimizerContext ctx) =>
         CandidateDto(c, ctx.NoSave ? null : ctx.Owned);
@@ -254,7 +359,11 @@ internal sealed partial class SimView
         c.Run.KillsPerHour, c.Run.DungeonsPerHour, c.Run.XpPerHour, c.Run.DamageTakenPerHour, c.Run.FoodPerHour, c.AmmoPerHour,
         c.Run.DeathsPerHour, c.Run.PrayerPointsPerHour,
         c.Run.UsedPerHour.Where(kv => Data.Get("Item", kv.Key) is not null).Select(kv => new ItemRateDto(Item(kv.Key), kv.Value, 1, 1, "used")).ToList(),
-        owned is null ? [] : c.Equipment.Values.Concat(c.Toolbelt.Values).Where(id => !owned.Contains(id)).Select(Item).ToList());
+        owned is null ? [] : c.Equipment.Values.Concat(c.Toolbelt.Values).Where(id => !owned.Contains(id)).Select(Item).ToList())
+    {
+        RunesPerHour = c.Run.RunesPerHour,
+        ConsumablesPerHour = c.Run.ConsumablesPerHour,
+    };
 
     private OptimizerContext PrepareOptimizer(OptimizeRequest req, GameObject enemy, GameObject? area, WorldSnapshot? world = null)
     {
@@ -291,7 +400,7 @@ internal sealed partial class SimView
                 foreach (var kv in tbs) copies[kv.Value.Item] = copies.GetValueOrDefault(kv.Value.Item) + Math.Max(kv.Value.Quantity, 1);
         var owned = copies.Keys.ToHashSet(StringComparer.Ordinal);
         bool noSave = bank is null;
-        if (noSave) notes.Add("No save: every item counts as available.");
+        if (noSave) notes.Add("No save loaded. Searching at level 99 in every skill with all items unlocked and unlimited supplies.");
         var reach = new Dictionary<string, bool>(StringComparer.Ordinal);
         bool Allowed(string id) => noSave || owned.Contains(id) || (req.Scope == "reachable" && Reachable(id, 4, reach, req.IncludeRare));
 
@@ -390,8 +499,8 @@ internal sealed partial class SimView
             pinned, start, req.Stance, req.Style, food, spells,
             // "Items I have": as many copies as you own; items you'd still get: no limit.
             req.Scope == "owned" && !noSave ? copies : null, loadout.SlayerTask, loadout.SlayerTargets,
-            StartStance: loadout.StanceId, StartSpell: loadout.SpellId);
-        return new OptimizerContext(input, notes, owned, noSave);
+            StartStance: loadout.StanceId, StartSpell: loadout.SpellId, LockedSpell: req.Spell);
+        return new OptimizerContext(input, notes, owned, noSave, state ?? _maxedPlayer.Value);
     }
 
     /// <summary>

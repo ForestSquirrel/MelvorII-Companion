@@ -108,7 +108,7 @@ public sealed class CombatTally
 /// The loop jumps straight to the next timer that runs out; nothing happens in between, so this is
 /// the same as stepping every tick.
 /// </summary>
-public sealed class CombatEngine
+public sealed partial class CombatEngine
 {
     public const double TicksPerSecond = 60;
     public const double TickMs = 1000 / TicksPerSecond;
@@ -360,7 +360,7 @@ public sealed class CombatEngine
         _playerElement = probe.ElementId;
 
         // Attack tables (NormalizeAttackChances: the default attack fills the rest, else normalised).
-        _p.Attacks = AttackTable(PlayerAttacks());
+        _p.Attacks = PlayerTable(_data, _in.Loadout);
         var weapon = _data.Get("Item", input.Loadout.Equipment.GetValueOrDefault("MelvorBase:Weapon") ?? CombatFight.DefaultWeapon);
         var wcap = weapon is not null && weapon.Json.TryGetProperty("Capabilities", out var wc) && wc.ValueKind == JsonValueKind.Object
             && wc.TryGetProperty("MelvorBase:Weapon", out var w) ? w : default;
@@ -420,19 +420,8 @@ public sealed class CombatEngine
         // Spell runes (per attack turn), imbuement runes (per attack turn), ammo (per attack).
         string style = _data.Get("AttackStance", input.Loadout.StanceId ?? "")?.Json is { } sj ? ActionCtx.Str(sj, "CombatStyle") ?? "" : "";
         _usesSpells = _data.Get("CombatStyle", style)?.Json is { } styj && styj.TryGetProperty("UsesSpells", out var us) && us.ValueKind == JsonValueKind.True;
-        var spellCtxBase = new HashSet<string> { ModifierSet.ComponentKey(CombatFight.Entity, "MagicSpells") };
         if (_usesSpells && input.Loadout.SpellId is { } sid && _data.Get("MagicSpell", sid) is { } spell)
-        {
-            string? element = ActionCtx.Str(spell.Json, "Element");
-            var sctx = new HashSet<string>(spellCtxBase) { $"Spell={sid}" };
-            if (element is not null) sctx.Add($"Element={element}");
-            _runePreservation = Math.Clamp(mods.Query("MelvorBase:MagicSpell", "RunePreservationChance", sctx).Total, 0, 1);
-            foreach (var (item, qty) in Costs(spell.Json, "RuneCosts"))
-            {
-                int n = Math.Max(qty + (int)mods.Query("MelvorBase:MagicSpell", "FlatRuneCost", new HashSet<string>(sctx) { $"Rune={item}" }).Total, 0);
-                if (n > 0) _runes.Add(new CombatCost(item, n));
-            }
-        }
+            _runePreservation = SpellCosts(spell, mods, _runes);
         if (CombatFight.ActiveImbuement(_data, input.Loadout, input.ImbuementId) is { } imb)
             foreach (var (item, qty) in Costs(imb.Json, "RuneCosts")) _imbuementRunes.Add(new CombatCost(item, qty));
         if (wcap.ValueKind == JsonValueKind.Object && ActionCtx.Str(wcap, "RequiredAmmoType") is { } ammoType)
@@ -440,10 +429,9 @@ public sealed class CombatEngine
             string? ammo = input.Loadout.Equipment.Values.FirstOrDefault(id => _data.Get("Item", id)?.Json is { } ij
                 && ij.TryGetProperty("Capabilities", out var ic) && ic.ValueKind == JsonValueKind.Object
                 && ic.TryGetProperty("MelvorBase:Equipment", out var eq) && ActionCtx.Str(eq, "AmmoType") == ammoType);
-            var actx = new HashSet<string> { ModifierSet.ComponentKey(CombatFight.Entity, "Player"), $"AmmoType={ammoType}" };
             if (ammo is not null)
             {
-                _ammo = (ammo, Math.Clamp(mods.Query("MelvorBase:AmmoConsumption", "AmmoPreservationChance", actx).Total, 0, 1));
+                _ammo = (ammo, AmmoPreservation(ammoType, mods));
                 // The game unequips the last arrow when the stack reaches zero.
                 // A saved loadout alone cannot supply the first shot.
                 if (_supply is not null && _supply.GetValueOrDefault(ammo) <= 0)
@@ -477,35 +465,47 @@ public sealed class CombatEngine
         _p.Hp = _s.P.MaxHitpoints;
     }
 
+    internal static double AmmoPreservation(string ammoType, ModifierSet mods)
+    {
+        var ctx = new HashSet<string> { ModifierSet.ComponentKey(CombatFight.Entity, "Player"), $"AmmoType={ammoType}" };
+        return Math.Clamp(mods.QueryTotal("MelvorBase:AmmoConsumption", "AmmoPreservationChance", ctx), 0, 1);
+    }
+
+    internal static double SpellCosts(GameObject spell, ModifierSet mods, List<CombatCost> runes)
+    {
+        var ctx = new HashSet<string> { ModifierSet.ComponentKey(CombatFight.Entity, "MagicSpells"), $"Spell={spell.Id}" };
+        if (ActionCtx.Str(spell.Json, "Element") is { } element) ctx.Add($"Element={element}");
+        foreach (var (item, qty) in Costs(spell.Json, "RuneCosts"))
+        {
+            int n = qty + (int)mods.QueryTotal("MelvorBase:MagicSpell", "FlatRuneCost", new HashSet<string>(ctx) { $"Rune={item}" });
+            if (n > 0) runes.Add(new CombatCost(item, n));
+        }
+        return Math.Clamp(mods.QueryTotal("MelvorBase:MagicSpell", "RunePreservationChance", ctx), 0, 1);
+    }
+
     private static IEnumerable<(string Item, int Qty)> Costs(JsonElement j, string key) =>
         j.TryGetProperty(key, out var rc) && rc.ValueKind == JsonValueKind.Array
             ? rc.EnumerateArray().Select(x => (ActionCtx.Str(x, "Item") ?? "", (int)ActionCtx.Num(x, "Quantity"))).Where(x => x.Item2 > 0 && x.Item1 != "")
             : [];
 
     /// <summary>The player's attacks: the spell's attack override, else every worn item's attacks (EquipmentComponent.GetAllAttacks).</summary>
-    private List<(string Id, double Chance)> PlayerAttacks()
+    internal static List<(AttackDef Attack, double Chance)> PlayerTable(GameData data, CombatLoadout loadout)
     {
-        if (_usesSpellsProbe() && _in.Loadout.SpellId is { } sid && _data.Get("MagicSpell", sid) is { } sp && ActionCtx.Str(sp.Json, "AttackOverride") is { } ov)
-            return [(ov, 1)];
+        if (CombatFight.UsesSpells(data, loadout) && loadout.SpellId is { } sid && data.Get("MagicSpell", sid) is { } sp && ActionCtx.Str(sp.Json, "AttackOverride") is { } ov)
+            return AttackTable(CombatDefs.Of(data), [(ov, 1)]);
         var list = new List<(string, double)>();
-        foreach (var id in _in.Loadout.Equipment.Values)
-            if (_data.Get("Item", id)?.Json is { } ij && ij.TryGetProperty("Capabilities", out var c) && c.ValueKind == JsonValueKind.Object
+        foreach (var id in loadout.Equipment.Values)
+            if (data.Get("Item", id)?.Json is { } ij && ij.TryGetProperty("Capabilities", out var c) && c.ValueKind == JsonValueKind.Object
                 && c.TryGetProperty("MelvorBase:Equipment", out var eq) && eq.TryGetProperty("Attacks", out var at) && at.ValueKind == JsonValueKind.Array)
                 foreach (var a in at.EnumerateArray()) list.Add((ActionCtx.Str(a, "Attack") ?? "", ActionCtx.Num(a, "Chance")));
-        return list;
+        return AttackTable(CombatDefs.Of(data), list);
     }
 
-    private bool _usesSpellsProbe()
-    {
-        string style = _data.Get("AttackStance", _in.Loadout.StanceId ?? "")?.Json is { } sj ? ActionCtx.Str(sj, "CombatStyle") ?? "" : "";
-        return _data.Get("CombatStyle", style)?.Json is { } styj && styj.TryGetProperty("UsesSpells", out var us) && us.ValueKind == JsonValueKind.True;
-    }
-
-    private List<(AttackDef, double)> AttackTable(List<(string Id, double Chance)> raw)
+    private static List<(AttackDef, double)> AttackTable(CombatDefs defs, List<(string Id, double Chance)> raw)
     {
         var merged = new List<(AttackDef A, double C)>();
         foreach (var (id, c) in raw)
-            if (_defs.Attack(id) is { } a)
+            if (defs.Attack(id) is { } a)
             {
                 int i = merged.FindIndex(x => x.A == a);
                 if (i >= 0) merged[i] = (a, merged[i].C + c); else merged.Add((a, c));
@@ -513,7 +513,7 @@ public sealed class CombatEngine
         double total = merged.Sum(x => x.C);
         if (total < 1)
         {
-            var normal = _defs.Attack("MelvorBase:Normal")!;
+            var normal = defs.Attack("MelvorBase:Normal")!;
             return [(normal, 1 - total), .. merged];
         }
         return merged.Select(x => (x.A, x.C / total)).ToList();
@@ -530,7 +530,7 @@ public sealed class CombatEngine
         c = new EnemyCtx
         {
             Enemy = enemy, Stances = CombatFight.EnemyStances(enemy), Base = mods,
-            Attacks = AttackTable(enemy.Json.TryGetProperty("Attacks", out var ea) && ea.ValueKind == JsonValueKind.Array
+            Attacks = AttackTable(_defs, enemy.Json.TryGetProperty("Attacks", out var ea) && ea.ValueKind == JsonValueKind.Array
                 ? ea.EnumerateArray().Select(x => (ActionCtx.Str(x, "Attack") ?? "", ActionCtx.Num(x, "Chance"))).ToList() : []),
             DamageType = ActionCtx.Str(enemy.Json, "DamageType") ?? "MelvorBase:Normal",
             Element = ActionCtx.Str(enemy.Json, "Element") ?? "MelvorBase:Neutral",
@@ -555,6 +555,7 @@ public sealed class CombatEngine
     private void RebuildContexts()
     {
         var enemy = _ctx.Enemy;
+        _trialStats = null;
         _ctxs.Clear();
         _cache.Clear();
         SwitchEnemy(enemy);
@@ -585,15 +586,23 @@ public sealed class CombatEngine
     {
         if (!_dirty) return;
         _dirty = false;
-        List<string>? parts = null;
+        var parts = _trialStats?.Names;
+        var active = _trialStats?.Active;
+        parts?.Clear();
+        active?.Clear();
         foreach (var f in _fighters)
             foreach (var e in f.Effects.Snapshot)
-                if (e.ModMult > 0 && e.Def.Modifiers is not null) (parts ??= []).Add($"{e.Key}×{e.ModMult}");
+                if (e.ModMult > 0 && e.Def.Modifiers is not null)
+                {
+                    (parts ??= []).Add(_trialStats?.Name(e) ?? $"{e.Key}×{e.ModMult}");
+                    active?.Add(e);
+                }
         parts?.Sort(StringComparer.Ordinal);
         var key = (_ctx.Enemy.Id, _enemyStance, _state == State.Fighting, parts is null ? "" : string.Join(",", parts));
         if (!_cache.TryGetValue(key, out var st))
         {
-            st = Build(parts is null ? [] : [.. _p.Effects.Snapshot.Concat(_e.Effects.Snapshot).Where(e => e.ModMult > 0 && e.Def.Modifiers is not null)]);
+            // Keep the original iteration order when building a new state.
+            st = Build(active ?? (parts is null ? [] : [.. _p.Effects.Snapshot.Concat(_e.Effects.Snapshot).Where(e => e.ModMult > 0 && e.Def.Modifiers is not null)]));
             if (_cache.Count > 20_000) _cache.Clear();
             _cache[key] = st;
         }
@@ -606,6 +615,10 @@ public sealed class CombatEngine
         _e.Ward = Math.Min(_e.Ward, st.E.MaxWard);
     }
 
+    private static void AddEffectMods(ModifierSet mods, Effect e) =>
+        mods.Add(new ModifierSource("Effect", $"{e.Def.Name} on {(e.Target.IsPlayer ? "you" : "the enemy")}"), e.Def.Modifiers!.Value, e.ModMult,
+            new Dictionary<string, string> { ["Component"] = ModifierSet.ComponentKey(CombatFight.Entity, e.Target.IsPlayer ? "Player" : "Enemy") });
+
     private StatState Build(List<Effect> effects)
     {
         var mods = new ModifierSet();
@@ -613,12 +626,16 @@ public sealed class CombatEngine
         string enemyStyle = EnemyStyle();
         if (_state == State.Fighting)
             CombatFight.AddMatchupModifiers(_data, mods, _playerStyle, enemyStyle, _playerElement, _ctx.Element);
-        foreach (var e in effects)
-            mods.Add(new ModifierSource("Effect", $"{e.Def.Name} on {(e.Target.IsPlayer ? "you" : "the enemy")}"), e.Def.Modifiers!.Value, e.ModMult,
-                new Dictionary<string, string> { ["Component"] = ModifierSet.ComponentKey(CombatFight.Entity, e.Target.IsPlayer ? "Player" : "Enemy") });
-        var pSetup = CombatFight.PlayerSetup(_data, _levels, _loadout, mods, Darkness);
-        var p = CombatModel.ComputeFast(_data, pSetup, onlyEvasionStance: _enemyStance);
-        var en = CombatModel.ComputeFast(_data, CombatFight.EnemySetup(_ctx.Enemy, _enemyStance, mods), onlyEvasionStance: pSetup.StanceId);
+        CombatantStats p, en;
+        if (_trialStats is not null)
+            (p, en) = _trialStats.Compute(mods, effects);
+        else
+        {
+            foreach (var e in effects) AddEffectMods(mods, e);
+            var pSetup = CombatFight.PlayerSetup(_data, _levels, _loadout, mods, Darkness);
+            p = CombatModel.ComputeFast(_data, pSetup, onlyEvasionStance: _enemyStance);
+            en = CombatModel.ComputeFast(_data, CombatFight.EnemySetup(_ctx.Enemy, _enemyStance, mods), onlyEvasionStance: pSetup.StanceId);
+        }
         string dp = _p.DamageType, de = _e.DamageType;
         return new StatState
         {
@@ -1004,6 +1021,7 @@ public sealed class CombatEngine
         if (l0 < ExperienceTable.SkillCap && _levelOfSkill.TryGetValue(skill, out var lvlId))
         {
             _levels[lvlId] = Math.Min(l1, ExperienceTable.SkillCap);
+            _trialStats = null;
             _cache.Clear();
             Dirty();
         }
@@ -1733,12 +1751,20 @@ public sealed class CombatEngine
     /// <summary>The player's and enemy's stats outside effects, while fighting.</summary>
     public (CombatantStats Player, CombatantStats Enemy) FightStats()
     {
+        var st = BaseFightStats();
+        return (st.P, st.E);
+    }
+
+    private StatState BaseFightStats(List<Effect>? effects = null)
+    {
         var keep = _state;
         _state = State.Fighting;
-        var st = Build([]);
-        _state = keep;
-        Dirty();
-        return (st.P, st.E);
+        try { return Build(effects ?? []); }
+        finally
+        {
+            _state = keep;
+            Dirty();
+        }
     }
 
     public IReadOnlyList<EffectApplier> Appliers => [.. _p.Triggers, .. _e.Triggers];

@@ -5,6 +5,38 @@ import { fileURLToPath } from "node:url";
 import { runnerImport } from "vite";
 
 const load = async path => (await runnerImport(fileURLToPath(new URL("../src/" + path, import.meta.url)))).module;
+const { loadoutResults, loadoutDelta } = await load("data/loadoutResults.ts");
+{
+  assert.deepEqual(loadoutDelta(75, 100), { better: false, change: "−25", percent: "−25%" });
+  assert.deepEqual(loadoutDelta(7500, 10000, true), { better: true, change: "−2,500", percent: "−25%" });
+  assert.deepEqual(loadoutDelta(0, 12, true), { better: true, change: "−12", percent: "−100%" });
+  assert.deepEqual(loadoutDelta(10, 0, true), { better: false, change: "+10", percent: undefined });
+  assert.deepEqual(loadoutDelta(101.25, 100), { better: true, change: "+1.25", percent: "+1.25%" });
+  assert.equal(loadoutDelta(0.001, 0.002, true).change, "−0.001");
+  assert.equal(loadoutDelta(15, 15), undefined);
+  assert.equal(loadoutDelta(15, undefined), undefined);
+  const pick = (id, rate, extras = {}) => ({
+    stance: { id }, prayers: [], equipment: {}, toolbelt: {}, killsPerHour: rate, dungeonsPerHour: 0,
+    ammoPerHour: rate, foodPerHour: rate, runesPerHour: 0, consumablesPerHour: rate, prayerPointsPerHour: 0,
+    deathsPerHour: 0, ...extras,
+  });
+  const options = [
+    pick("first", 100), pick("second", 95), pick("second", 95), pick("third", 90),
+    pick("slower", 80), // fewer supplies per hour, same per kill
+    pick("cheap", 75, { ammoPerHour: 0, foodPerHour: 45, consumablesPerHour: 0 }),
+    pick("too slow", 74, { foodPerHour: 0 }), pick("unsafe", 80, { deathsPerHour: 1, foodPerHour: 0 }),
+  ];
+  const choices = loadoutResults(options);
+  assert.deepEqual(choices.map(r => r.c.stance.id), ["first", "second", "third", "cheap"]);
+  assert.deepEqual(choices[3].savings, ["No ammo", "No consumables", "−40% food"]);
+  const noisy = loadoutResults([pick("Powerful", 100, { foodPerHour: 15.63 }),
+    pick("Long-Range", 100, { foodPerHour: 14.06 })]);
+  assert.deepEqual(noisy[1].savings, []);
+  assert.deepEqual(loadoutResults([]), []);
+  const dungeon = loadoutResults([pick("a", 100, { dungeonsPerHour: 10, runesPerHour: 100 }),
+    pick("b", 50, { dungeonsPerHour: 8, runesPerHour: 60, ammoPerHour: 80, foodPerHour: 80, consumablesPerHour: 80 })]);
+  assert.deepEqual(dungeon[1].savings, ["−25% runes"]);
+}
 const { worldGoal, plannerRequest, defaultRules, resolvePlotChoices } = await load("data/plannerRequest.ts");
 const { plannerRoute, materialsOf, readyInputs, timeOf, shoppingOf, xpOf, stepIcon, stepProduct } = await load("screens/plannerRoute.ts");
 const { supplyTree } = await load("screens/plannerSupply.ts");

@@ -212,8 +212,11 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             if (sl.ItemId is { } worn && !sl.IsOccupied && sl.Quantity > 0 && Ammo(worn)) bank[worn] = bank.GetValueOrDefault(worn) + sl.Quantity;
         var bestFor = req.EnemiesToSearch();
         var loadout = (req.Loadout ?? PlanLoadoutDto.Default).Normalized();
-        var rates = new Rates(lk, calc, items, sim, combat, DroppedBy(), state, _combatCache, CombatSignature(state) + "|" + loadout.Key, bestFor, _loadoutCache,
-            req.AlwaysBestLoadout, belts, Setup(req.Farming), bank, loadout, fundFood: fundFood);
+        var rates = new Rates(lk, calc, items, sim, combat, DroppedBy(), state, _combatCache, CombatSignature(state) + "|" + loadout.Key, bestFor, new(StringComparer.Ordinal),
+            req.AlwaysBestLoadout, belts, Setup(req.Farming), bank, loadout, fundFood: fundFood, itemsInPlan: req.ItemLists())
+        {
+            KillPrayerBudget = save.Current.ReadWallet().GetValueOrDefault(Melvor.Calc.PrayerRules.Points)
+        };
         return new PlanContext(rates, state.Xp, bank, save.Current.ReadAgilityTechniques(), req.ItemLists());
     }
 
@@ -590,7 +593,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         s.GoalId, s.Title, s.Hours, s.TotalHours, s.Reached, s.ItemId is null ? null : ItemRef(s.ItemId), s.Skill, s.RowId,
         s.CombatSpot is null ? null : _combatCache.GetValueOrDefault(s.CombatSpot),
         s.Enemy is null ? null : EnemyRef(s.Enemy), s.Kills,
-        FightLoadout(s.FightLoadout),
+        rates.Loadout(s.FightLoadout),
         s.DroppedBy.Select(EnemyRef).ToList(), s.Source,
         s.Sources.Select(o => new PlanSourceDto(o.Key, o.Name, o.Skill is null ? null : SkillRef(o.Skill),
             o.Key.StartsWith("enemy:", StringComparison.Ordinal) ? lk.Data.Get("Enemy", o.Key[6..])?.Icon
@@ -812,6 +815,10 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         bool combatResupply = false, bool fundFood = false, PlanLists? itemsInPlan = null,
         IReadOnlyDictionary<string, string>? sources = null) : IPlanRates
     {
+        public double? KillPrayerBudget { get; init; }
+        public string? KillWarning { get; private set; }
+        internal OptimizeCandidateDto? Loadout(string? key) => key is null ? null : loadoutCache.GetValueOrDefault(key)?.Loadout;
+
         private static readonly IReadOnlyDictionary<string, string?> NoOptions = new Dictionary<string, string?>();
         private readonly Dictionary<string, IReadOnlyList<CalcOptionDto>> _calcOptions = new(StringComparer.Ordinal);
 
@@ -1048,7 +1055,14 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                 .Where(e => calc.SourceType(e.Skill) is not { } type || lk.Locations.UnavailableReason(type, e.RowId) is null)
                 .Select(e => new PlanProducer(e.Skill, e.RowId)).ToList();
 
-        public double? UnitHours(string itemId) => (_unitHours ??= items.UnitHoursFromScratch()).GetValueOrDefault(itemId);
+        private Melvor.Calc.World.UnitCostSolver? _supplySolver;
+
+        public double? UnitHours(string itemId)
+        {
+            if (KillPrayerBudget.HasValue && _taskSearch is not null)
+                return (_supplySolver ??= items.SupplySolver()).Hours(itemId);
+            return (_unitHours ??= items.UnitHoursFromScratch()).GetValueOrDefault(itemId);
+        }
 
         /// <summary>With "always best loadout", how many of an item's droppers get a loadout search.</summary>
         private const int AlwaysBestMax = 4;
@@ -1438,24 +1452,28 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             return hp > 0 ? new PlanFoodNeed(foodPerHour * hp, food, hp) : null;
         }
 
-        /// <summary>Consumables a run uses (ammo, runes, potions) that the plan's starting stock has for under an hour of it.</summary>
-        private HashSet<string> Short(Melvor.Calc.RunSummary run) =>
-            run.UsedPerHour.Where(kv => kv.Value > 0 && double.IsFinite(kv.Value) && lk.Data.Get("Item", kv.Key) is not null
-                    && itemsInPlan?.Free.Contains(kv.Key) != true && stock.GetValueOrDefault(kv.Key) < kv.Value)
+        // Stable kill goals check both full-goal and one-hour supply needs.
+        // Food is selected separately by the planner.
+        private HashSet<string> Short(Melvor.Calc.RunSummary run, double? kills, IReadOnlyDictionary<string, double>? bank)
+        {
+            double hours = kills is > 0 && run.KillsPerHour > 0 ? kills.Value / run.KillsPerHour : 1;
+            return run.UsedPerHour.Where(kv => kv.Value > 0 && double.IsFinite(kv.Value) && lk.Data.Get("Item", kv.Key) is not null
+                    && itemsInPlan?.Free.Contains(kv.Key) != true && (bank ?? stock).GetValueOrDefault(kv.Key) < kv.Value * hours)
                 .Select(kv => kv.Key).ToHashSet(StringComparer.Ordinal);
+        }
 
         /// <summary>
         /// A loadout search again without the consumables the bank is short of (and those the new one is short of, a few rounds):
         /// what the plan can fight with from stock. Null when the first already lasts, or nothing does.
         /// </summary>
-        private T? StockedSearch<T>(Melvor.Calc.RunSummary run, Func<IReadOnlySet<string>, T?> search, Func<T, Melvor.Calc.RunSummary?> runOf) where T : class
+        private T? StockedSearch<T>(Melvor.Calc.RunSummary run, Func<IReadOnlySet<string>, T?> search, Func<T, Melvor.Calc.RunSummary?> runOf, double? kills = null, IReadOnlyDictionary<string, double>? bank = null) where T : class
         {
-            var exclude = Short(run);
+            var exclude = Short(run, kills, bank);
             if (exclude.Count == 0) return null;
             for (int round = 0; round < 3; round++)
             {
                 if (search(exclude) is not { } found || runOf(found) is not { } r) return null;
-                var more = Short(r);
+                var more = Short(r, kills, bank);
                 more.ExceptWith(exclude);
                 if (more.Count == 0) return found;
                 exclude.UnionWith(more);
@@ -1537,6 +1555,57 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         private sealed record TaskChoice(string Key, (OptimizeCandidateDto Loadout, Melvor.Calc.RunSummary Run)? Best,
             (OptimizeCandidateDto Loadout, Melvor.Calc.RunSummary Run)? Faster);
 
+        private sealed record KillRequest(double Count, IReadOnlyDictionary<string, double> Bank, double Points);
+
+        public IReadOnlyList<PlanCombatSource> KillFights(KillGoal goal, IReadOnlyDictionary<string, double> bank,
+            double points, Action<string, int, int>? progress, CancellationToken cancel)
+        {
+            KillWarning = null;
+            return FindFights(goal.Enemies, goal.Style, goal.Stance, false, progress, cancel, null, null,
+                request: new(goal.Count, bank, points));
+        }
+
+        public PlanCombatSource? SinglePrayer(PlanCombatSource source, CancellationToken cancel)
+        {
+            if (_prayersOffSearch is null || source.Loadout is not { } key || loadoutCache.GetValueOrDefault(key) is not { } original ||
+                sim.Target(source.EnemyId) is not { } target || _taskSearch is not { } search) return null;
+            var alt = search.SinglePrayer(target.Enemy, target.Area, original.Loadout, cancel);
+            if (alt is null) return null;
+            string id = key + "|single";
+            loadoutCache[id] = alt;
+            return FromRun(new(source.EnemyId, source.Name, (int)source.Hitpoints, []), alt, id);
+        }
+
+        public PlanCombatSource? ConfirmKill(PlanCombatSource source, CancellationToken cancel)
+        {
+            cancel.ThrowIfCancellationRequested();
+            if (source.Loadout is not { } key || loadoutCache.GetValueOrDefault(key) is not { } original ||
+                sim.Target(source.EnemyId) is not { } target || _taskSearch is not { } search) return null;
+            var id = key + "|confirm";
+            if (!loadoutCache.TryGetValue(id, out var measured))
+            {
+                var pick = original.Loadout;
+                var input = search.Input with { Enemy = target.Enemy, Area = target.Area };
+                var setup = new Melvor.Calc.LoadoutPick(pick.Stance.Id, pick.Spell?.Id, pick.Equipment, pick.Toolbelt,
+                    pick.Prayers.Select(p => p.Id).ToArray(), pick.Imbuement?.Id, pick.KillsPerHour);
+                var confirmed = search.Confirm(input, setup, cancel);
+                loadoutCache[id] = measured = confirmed;
+            }
+            return measured is null ? null : FromRun(new(source.EnemyId, source.Name, (int)source.Hitpoints, []), measured, id);
+        }
+
+        public PlanCombatSource? FoodAlternative(PlanCombatSource source, double foodHoursPerHour, CancellationToken cancel)
+        {
+            if (source.Loadout is not { } key || loadoutCache.GetValueOrDefault(key) is not { } original ||
+                sim.Target(source.EnemyId) is not { } target || _taskSearch is not { } search) return null;
+            var alternative = search.FoodAlternative(target.Enemy, target.Area, original.Loadout, foodHoursPerHour, cancel);
+            if (alternative is not { Run.DeathsPerHour: 0, Run.KillsPerHour: > 0 } safe ||
+                safe.Run.UsedPerHour.Any(p => p.Value > 0 && itemsInPlan?.Banned.Contains(p.Key) == true)) return null;
+            string id = key + "|food|" + foodHoursPerHour.ToString("R", CultureInfo.InvariantCulture);
+            loadoutCache[id] = safe;
+            return FromRun(new(source.EnemyId, source.Name, (int)source.Hitpoints, []), safe, id);
+        }
+
         public IReadOnlyList<PlanCombatSource> TaskFights(IReadOnlyList<string> enemyIds, string? style, string? stance, bool damage,
             Action<string, int, int>? progress, CancellationToken cancel, int? minHit = null) =>
             FindFights(enemyIds, style, stance, damage, progress, cancel, minHit, null);
@@ -1561,7 +1630,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
         }
 
         private IReadOnlyList<PlanCombatSource> FindFights(IReadOnlyList<string> enemyIds, string? style, string? stance, bool damage,
-            Action<string, int, int>? progress, CancellationToken cancel, int? minHit, string? measure, int minPrayerCost = 0, CombatTarget? target = null)
+            Action<string, int, int>? progress, CancellationToken cancel, int? minHit, string? measure, int minPrayerCost = 0, CombatTarget? target = null, KillRequest? request = null)
         {
             cancel.ThrowIfCancellationRequested();
             var wanted = enemyIds.Where(CanFight).ToHashSet(StringComparer.Ordinal);
@@ -1579,7 +1648,27 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
             else
                 candidates = Eligible(wanted, cancel, progress);
             var picks = WorldFightSearch.Enemies(candidates, damage, minHit, measure).Select(FightPick.From).ToList();
-            var offers = LoadoutFights(picks, style, stance, progress, cancel, minHit, measure, minPrayerCost);
+            var offers = LoadoutFights(picks, style, stance, progress, cancel, minHit, measure, minPrayerCost, request: request);
+            if (world is null && request is not null)
+            {
+                var funded = new List<PlanCombatSource>();
+                var retry = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var f in Setups(offers))
+                {
+                    if (!(f.KillsPerHour > 0)) continue;
+                    if (Planner.Affordable(f.Prayer, request.Count / f.KillsPerHour, request.Points))
+                        funded.Add(f with { Stocked = null });
+                    else
+                    {
+                        retry.Add(f.EnemyId);
+                    }
+                }
+                // Turning prayers off can change the best gear as well as survival.
+                if (retry.Count > 0)
+                    funded.AddRange(LoadoutFights(picks.Where(p => retry.Contains(p.Id)).ToList(),
+                        style, stance, progress, cancel, minHit, measure, minPrayerCost, prayersOff: true, request: request));
+                return funded;
+            }
             if (!combatResupply || target is null || world is null || loadout.Prayers == "none") return offers;
             static IEnumerable<PlanCombatSource> Setups(IReadOnlyList<PlanCombatSource> list) =>
                 list.SelectMany(f => f.Stocked is { } stocked ? new[] { f, stocked } : [f]);
@@ -1605,7 +1694,7 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
 
         private IReadOnlyList<PlanCombatSource> LoadoutFights(IReadOnlyList<FightPick> picks, string? style, string? stance,
             Action<string, int, int>? progress, CancellationToken cancel, int? minHit, string? measure, int minPrayerCost,
-            bool loot = false, bool prayersOff = false)
+            bool loot = false, bool prayersOff = false, KillRequest? request = null)
         {
             var list = new List<PlanCombatSource>();
             for (int i = 0; i < picks.Count; i++)
@@ -1643,6 +1732,8 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                         string phase = $"optimizing {at + 1}/{picks.Count}" + (reason is null ? "" : $" ({reason})");
                         var choices = gear.Find(target.Enemy, target.Area, progress is null ? null : p => progress(phase, p.Done, p.Total),
                             cancel, style, stance, minHit, exclude, measure == "evades", minPrayerCost, spendPrayer, e.Dungeon, guild);
+                        if (request is not null && exclude is null && gear.Warning is { } warning)
+                            KillWarning ??= $"{e.Name} — {warning}";
                         foreach (var (metric, better) in choices.Alternatives) loadoutCache[k + "|rate|" + metric] = better;
                         loadoutCache[k] = best = choices.Best;
                     }
@@ -1650,9 +1741,25 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                 }
 
                 var direct = Search();
+                List<TaskChoice>? trials = request is not null ? [] : null;
+                TaskChoice Retry(IReadOnlySet<string> exclude)
+                {
+                    var choice = Search(exclude, "bank supplies");
+                    trials?.Add(choice);
+                    return choice;
+                }
                 var primary = FromRun(e, direct.Best, direct.Key);
+                double? goal = request?.Count;
                 var bank = direct.Best is { Run.KillsPerHour: > 0 } normal
-                    ? StockedSearch(normal.Run, ex => Search(ex, "bank supplies"), b => b.Best?.Run) : null;
+                    ? StockedSearch(normal.Run, Retry, b => b.Best?.Run, goal, request?.Bank) : null;
+                // Keep options which use some replenishable resources. Excluding
+                // the entire deficit together can remove every competitive spell.
+                if (request is not null && direct.Best is { Run.KillsPerHour: > 0 } firstRun &&
+                    goal > firstRun.Run.KillsPerHour)
+                {
+                    StockedSearch(firstRun.Run, Retry, b => b.Best?.Run, bank: request?.Bank);
+                }
+
                 if (bank?.Best is { Run.KillsPerHour: > 0 } stocked)
                     primary = primary with { Stocked = FromRun(e, stocked, bank.Key) with { BankSupplies = true } };
                 int first = list.Count;
@@ -1662,6 +1769,13 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
                 if (bank?.Best is { } available) offered.Add(available.Loadout);
                 AddMeasured(direct);
                 if (bank is not null) AddMeasured(bank);
+                if (trials is not null)
+                    foreach (var trial in trials)
+                    {
+                        if (trial.Key == bank?.Key || trial.Best is not { } other) continue;
+                        if (Offer(other.Loadout)) list.Add(FromRun(e, other, trial.Key));
+                        AddMeasured(trial);
+                    }
                 if (!loot && combatResupply && direct.Best is { } original)
                 {
                     PlanCombatSource? Without(IReadOnlySet<string> exclude)
@@ -1712,6 +1826,13 @@ internal sealed class PlannerView(Lookups lk, SaveWatcher? save, CalcView calc, 
 
                 void AddMeasured(TaskChoice choice)
                 {
+                    if (request is not null)
+                        for (int j = 0; ; j++)
+                        {
+                            string id = choice.Key + "|rate|near-" + j;
+                            if (loadoutCache.GetValueOrDefault(id) is not { } other) break;
+                            if (Offer(other.Loadout)) list.Add(FromRun(e, other, id));
+                        }
                     if (choice.Faster is not { } faster || !Offer(faster.Loadout)) return;
                     string kind = measure switch
                     {

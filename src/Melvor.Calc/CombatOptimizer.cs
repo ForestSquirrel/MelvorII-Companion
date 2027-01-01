@@ -33,7 +33,7 @@ public sealed record OptimizerInput(
     IReadOnlyDictionary<string, long>? Copies = null, bool SlayerTask = false, IReadOnlyDictionary<string, IReadOnlyList<string>>? SlayerTargets = null,
     TrainingObjective? Objective = null, bool Simulate = true, int? BigHitAt = null,
     string? StartStance = null, string? StartSpell = null, int FinalKills = 1500, int FinalTop = 8,
-    IReadOnlyList<MixFight>? Mix = null, bool RecordHits = false, bool ExploreEvades = false);
+    IReadOnlyList<MixFight>? Mix = null, bool RecordHits = false, bool ExploreEvades = false, string? LockedSpell = null);
 
 /// <summary>One fight of a <see cref="OptimizerInput.Mix"/>: an enemy in the area it is fought in.</summary>
 public sealed record MixFight(GameObject Enemy, GameObject? Area);
@@ -81,6 +81,8 @@ public sealed record MixPart(GameObject Enemy, GameObject? Area, RunSummary Run)
 public sealed record OptimizerResult(IReadOnlyList<OptimizerCandidate> Best, int Screened, int Simulated, IReadOnlyList<string> Notes, double ScreenBest = 0,
     IReadOnlyList<ScreenedLoadout>? ScreenTop = null)
 {
+    /// <summary>Short trials included in Simulated.</summary>
+    public int Pilots { get; init; }
     /// <summary>Additional full runs for evade goals. Kept out of the default gear ranking.</summary>
     public IReadOnlyList<OptimizerCandidate> EvadeCandidates { get; init; } = [];
 }
@@ -175,11 +177,12 @@ public static partial class CombatOptimizer
     }
 
     // The full optimizer and the world model compare the same length of single-target fight.
-    internal static RunSummary MeasureFinal(CombatSetupInput setup, int finalKills, bool recordHits)
+    internal static RunSummary MeasureFinal(CombatSetupInput setup, int finalKills, bool recordHits, bool stopOnDeath = false,
+        ConfirmationTrial? trial = null, CancellationToken cancel = default)
     {
         double scale = Math.Max(1, finalKills / 150.0);
         return CombatFight.Summarize(setup, (long)Math.Round((setup.Area?.Type == "Dungeon" ? 20 : 150) * scale),
-            5 * scale, recordHits: recordHits);
+            5 * scale, 12345, recordHits, stopOnDeath, trial, cancel: cancel);
     }
 
     private static readonly HashSet<string> SpawnCtx = [ModifierSet.ComponentKey(CombatFight.Entity, "Action")];
@@ -245,33 +248,41 @@ public static partial class CombatOptimizer
     {
         var pool = PreparedOptimizerPool.Build(input);
         var fight = PreparedFight.Build(input.Data, input.Enemy, input.Area, input.Mix);
-        var opts = new OptimizerSearchOptions(input.Pinned, input.Start, input.Stance, input.Style,
+        return Find(pool, fight, Options(input), cancel, progress, variants);
+    }
+
+    private static OptimizerSearchOptions Options(OptimizerInput input) =>
+        new(input.Pinned, input.Start, input.Stance, input.Style,
             input.SlayerTask, input.SlayerTargets, input.Objective, input.Simulate, input.BigHitAt,
             input.StartStance, input.StartSpell, input.FinalKills, input.FinalTop, RecordHits: input.RecordHits, ExploreEvades: input.ExploreEvades);
-        return Find(pool, fight, opts, cancel, progress, variants);
-    }
 
     /// <summary>
     /// Fast probe evaluation of a single fixed loadout against a prepared fight using a shared player pool.
     /// Avoids rebuilding item info, dominance pruning, weapon×stance tables or parallel loops.
     /// </summary>
     public static double ScoreLoadout(PreparedOptimizerPool pool, PreparedFight fight, ScreenedLoadout loadout,
-        TrainingObjective? objective, bool slayerTask, IReadOnlyDictionary<string, IReadOnlyList<string>>? slayerTargets, out int screened)
+        TrainingObjective? objective, bool slayerTask, IReadOnlyDictionary<string, IReadOnlyList<string>>? slayerTargets,
+        out int screened, bool splitPrayerHits = false)
     {
         screened = 0;
         var combatBase = objective is not null ? pool.TrainingCombatBase : pool.CombatBase;
         var fightBases = fight.FightBasesFor(combatBase);
         var gear = new Dictionary<string, string>(loadout.Slots, StringComparer.Ordinal);
         var (kph, _, _) = ScoreCore(pool, fight, combatBase, fightBases, gear, loadout.Stance, loadout.Spell,
-            slayerTask, slayerTargets, objective, bigHitAt: null, dotPerSecond: null, ref screened);
+            slayerTask, slayerTargets, objective, bigHitAt: null, dotPerSecond: null, ref screened, splitPrayerHits: splitPrayerHits);
         return kph;
     }
+
+    // Before the last boost, zero qualifying hits can be a tie across
+    // every choice. Prefer the largest potential hit below any positive rate.
+    private static double BelowThreshold(int max, double factor) => -1 / (1 + max * factor);
 
     private static (double Kph, double Taken, double Dark) ScoreCore(
         PreparedOptimizerPool pool, PreparedFight fight, ModifierSet combatBase, ConcurrentDictionary<string, ModifierSet> fightBases,
         Dictionary<string, string> gear, string stance, string? spell,
         bool slayerTask, IReadOnlyDictionary<string, IReadOnlyList<string>>? slayerTargets,
-        TrainingObjective? objective, int? bigHitAt, Dictionary<string, double>? dotPerSecond, ref int screened, bool evades = false)
+        TrainingObjective? objective, int? bigHitAt, Dictionary<string, double>? dotPerSecond, ref int screened,
+        bool evades = false, BoostBasis? boost = null, bool splitPrayerHits = false, HitBoost? hitBoost = null, EncounterScreen? screen = null)
     {
         Interlocked.Increment(ref screened);
         var data = pool.Data;
@@ -280,13 +291,16 @@ public static partial class CombatOptimizer
         double dark = 0;
 
         // Partition gear slots in a single pass (avoids 3 LINQ + ToDictionary allocations per call).
-        var worn = new Dictionary<string, string>(gear.Count, StringComparer.Ordinal);
+        var worn = boost?.Worn ?? new Dictionary<string, string>(gear.Count, StringComparer.Ordinal);
         List<string>? tbItems = null;
         List<string>? prayers = null;
         string? imbId = null;
         foreach (var (k, v) in gear)
         {
-            if (IsGear(k)) worn[k] = v;
+            if (IsGear(k))
+            {
+                if (boost is null) worn[k] = v;
+            }
             else if (k.StartsWith(ToolbeltPrefix, StringComparison.Ordinal)) (tbItems ??= []).Add(v);
             else if (k.StartsWith(PrayerPrefix, StringComparison.Ordinal)) (prayers ??= []).Add(v);
             else if (k == ImbuementKey) imbId = v;
@@ -304,7 +318,7 @@ public static partial class CombatOptimizer
         var l = new CombatLoadout(worn, stance, spell, prayerList, pool.Food, slayerTask, slayerTargets);
         string imb = imbId is null ? "" : CombatFight.ActiveImbuement(data, l, imbId)?.Id ?? "";
         // Player base gear/spell stats do not vary across enemies in a dungeon or Slayer mix: compute once.
-        var basePlayerSetup = CombatFight.PlayerSetup(data, pool.Levels, l, EmptyMods, 0);
+        var basePlayerSetup = boost?.Player ?? pool.Queue?.Basis(l) ?? CombatFight.PlayerSetup(data, pool.Levels, l, EmptyMods, 0);
         string pStyle = meta.Stances.TryGetValue(basePlayerSetup.StanceId, out var psDef) ? psDef.StyleId : "";
         double dot = 0;
         if (dotPerSecond is not null)
@@ -322,20 +336,24 @@ public static partial class CombatOptimizer
                 _ => CombatFight.FightModifiers(data, combatBase, l, enemy, area, imbId, resolveConditions: false));
             var m = new ModifierSet();
             Func<JsonElement, bool?> cond = c => CombatFight.PlayerCondition(data, l, c, enemy.Id, area);
-            m.AddEntriesResolved(fb, cond);
+            if (boost is null) m.AddEntriesResolved(fb, cond);
+            else boost.AddBase(m, fb, cond);
             foreach (var id in worn.Values)
                 if (pool.GetInfo(id) is { } xi) m.AddEntriesResolved(xi.Mods, cond);
             if (tbItems is not null)
                 foreach (var id in tbItems) m.AddEntriesResolved(pool.GetTbMods(id), cond);
-            AddSetsResolved(meta, m, worn, cond);
+            AddSetsResolved(pool, m, worn, cond);
             CombatFight.AddMatchupModifiers(data, m, pStyle, slice.DominantStyle, basePlayerSetup.ElementId, slice.Base.Element);
             var pSetup = basePlayerSetup with { AreaDarkness = slice.Darkness, Mods = m };
-            var p = CombatModel.ComputeFast(data, pSetup, onlyEvasionStance: slice.DominantStance, onlyPowerType: pSetup.DamageTypeId, onlyProtectionType: slice.Base.DamageType);
-            var e = CombatModel.ComputeFast(data, CombatFight.EnemySetup(enemy, slice.DominantStance, m), onlyEvasionStance: pSetup.StanceId, onlyPowerType: slice.Base.DamageType, onlyProtectionType: pSetup.DamageTypeId);
+            var p = pool.Queue?.Compute(pSetup, slice.DominantStance, slice.Base.DamageType) ?? CombatModel.ComputeFast(data, pSetup, onlyEvasionStance: slice.DominantStance, onlyPowerType: pSetup.DamageTypeId, onlyProtectionType: slice.Base.DamageType);
+            var eSetup = CombatFight.EnemySetup(enemy, slice.DominantStance, m);
+            var e = pool.Queue?.Compute(eSetup, pSetup.StanceId, pSetup.DamageTypeId)
+                ?? boost?.Enemy.Compute(eSetup, pSetup.StanceId, pSetup.DamageTypeId)
+                ?? CombatModel.ComputeFast(data, eSetup, onlyEvasionStance: pSetup.StanceId, onlyPowerType: slice.Base.DamageType, onlyProtectionType: pSetup.DamageTypeId);
             double hit = CombatModel.Immune(p, e, m) ? 0 : CombatModel.HitChance(p, e, m);
             double hits = CombatModel.LandedHitsToKill(p.MinHit, p.MaxHit, p.CritChance, p.CritMultiplier, e.DamageNegationChance,
                 CombatModel.DamageFactor(p, e, m, p.Setup.DamageTypeId), e.Armour, e.MaxWard, e.MaxHitpoints, out double mean);
-            double perTurn = SpecialFactor(pool, worn.Values, p.MinHit, p.MaxHit);
+            double perTurn = SpecialFactor(pool, worn.Values, p.MinHit, p.MaxHit, out double strikes);
             double attacks = 1e9;
             bool blind = p.DarknessPenalty >= CombatModel.MaxDarkness;
             if (hit > 0 && mean > 0 && !double.IsInfinity(hits) && !blind)
@@ -349,7 +367,9 @@ public static partial class CombatOptimizer
                 hopeless = true;
                 dark += Math.Max(0, p.DarknessPenalty - (CombatModel.MaxDarkness - 1));
             }
-            double killSec = attacks * p.AttackInterval / 1000;
+            double killSec = screen is not null && hit > 0 && !blind
+                ? screen.BoostedSeconds(worn, spell, p, e, m, hit)
+                : attacks * p.AttackInterval / 1000;
             double spawn = Math.Max(3000 * (1 + m.QueryTotal("MelvorBase:CombatAction", "PercentSpawnInterval", SpawnCtx))
                 + m.QueryTotal("MelvorBase:CombatAction", "FlatSpawnInterval", SpawnCtx), 250) / 1000;
             double q = CombatModel.Immune(e, p, m) ? 0 : CombatModel.HitChance(e, p, m);
@@ -363,9 +383,26 @@ public static partial class CombatOptimizer
             // between spawns. The final rates always come from misses in the seeded engine.
             if (evades) misses += count * (killSec * 1000 / Math.Max(e.AttackInterval, 1)) * (1 - q);
             if (objective is not null && hit > 0 && mean > 0)
-                xp += count * TrainingXpPerKill(data, objective, m, l, enemy.Id, stance, pStyle, e, hit, mean);
+            {
+                // Prayer XP is nonlinear per landed hit. Two 60% hits earn XP twice.
+                // The kill clock above still uses the total damage per turn.
+                double meanStrike = splitPrayerHits && strikes > 1 ? mean * perTurn / strikes : mean;
+                xp += count * TrainingXpPerKill(data, objective, m, l, enemy.Id, stance, pStyle, e, hit, meanStrike);
+            }
+            if (hitBoost is not null && hopeless) return (double.NegativeInfinity, 0, dark);
             if (bigHitAt is { } big && hit > 0 && mean > 0 && e.MaxHitpoints >= big)
             {
+                if (hitBoost is not null)
+                {
+                    double factor = CombatModel.DamageFactor(p, e, m, p.Setup.DamageTypeId);
+                    hitBoost.Peak = p.MaxHit * factor;
+                    hitBoost.Accuracy = hit;
+                    double chance = CombatModel.ChanceAtLeast(p.MinHit, p.MaxHit, p.CritChance, p.CritMultiplier,
+                        e.DamageNegationChance, factor, e.Armour, big);
+                    if (chance == 0) return (BelowThreshold(p.MaxHit, factor), taken / cycle * 3600, 0);
+                    bigHits += count * (attacks - 0.5) * hit * chance;
+                    continue;
+                }
                 var (_, dist) = CombatModel.HitDamage(p.MinHit, p.MaxHit, p.CritChance, p.CritMultiplier, e.DamageNegationChance,
                     CombatModel.DamageFactor(p, e, m, p.Setup.DamageTypeId), e.Armour);
                 bigHits += count * (attacks - 0.5) * hit * dist.Where(x => x.Damage >= big).Sum(x => x.P);
@@ -379,10 +416,18 @@ public static partial class CombatOptimizer
         return (perHour, taken / cycle * 3600, 0);
     }
 
-    private static double SpecialFactor(PreparedOptimizerPool pool, IEnumerable<string> worn, int minHit, int maxHit)
+    private static double SpecialFactor(PreparedOptimizerPool pool, IEnumerable<string> worn, int minHit, int maxHit, out double strikes)
     {
         double chance = 0, normal = 0, max = 0;
-        foreach (var id in worn) if (pool.GetInfo(id) is { } x) { chance += x.SpChance; normal += x.SpNormal; max += x.SpMax; }
+        strikes = 1;
+        foreach (var id in worn)
+            if (pool.GetInfo(id) is { } x)
+            {
+                chance += x.SpChance;
+                normal += x.SpNormal;
+                max += x.SpMax;
+                strikes += x.ExtraHits;
+            }
         if (chance <= 0) return 1;
         double meanRoll = Math.Max(1, (minHit + maxHit) / 2.0);
         return Math.Max(0.05, 1 - chance + normal + max * maxHit / meanRoll);
@@ -396,6 +441,7 @@ public static partial class CombatOptimizer
         CancellationToken cancel, Action<OptimizerProgress>? progress, Variants? variants)
     {
         var data = pool.Data;
+        var originalPins = opts.Pinned;
         var meta = pool.Meta;
         var notes = new List<string>();
         bool mix = fight.IsMix;
@@ -757,7 +803,7 @@ public static partial class CombatOptimizer
             var g = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var (slot, id) in start)
                 if (pool.SlotById.TryGetValue(slot, out var sl) && sl.Pool.Contains(id)) g[slot] = id;
-            foreach (var (slot, id) in opts.Pinned) { if (id is null) g.Remove(slot); else g[slot] = id; }
+            foreach (var (slot, id) in originalPins) { if (id is null) g.Remove(slot); else g[slot] = id; }
             g.TryGetValue(Weapon, out var w);
             var matched = combos.FirstOrDefault(c => c.Weapon == w && c.Stance == stance);
             if (matched.Stance is null) return null;
@@ -851,7 +897,8 @@ public static partial class CombatOptimizer
             finally { progress?.Invoke(new OptimizerProgress("simulating", Interlocked.Increment(ref finalsDone), total)); }
         });
 
-        OptimizerCandidate? SimulateFinal((Dictionary<string, string> Gear, string Stance, string? Spell, double Kph) f, bool full = false)
+        OptimizerCandidate? SimulateFinal((Dictionary<string, string> Gear, string Stance, string? Spell, double Kph) f,
+            bool full = false)
         {
             var key = variants is null ? default : FightKey.Of(f.Gear, f.Stance, f.Spell, full);
             if (variants is not null && variants.Fights.TryGetValue(key, out var known))
@@ -1089,19 +1136,21 @@ public static partial class CombatOptimizer
     /// Equipment special attacks (Equipment.Attacks: Attack.Hits × damage formula): Σ chance, Σ chance × hits × NormalDamage %,
     /// Σ chance × hits × MaxHit %.
     /// </summary>
-    internal static (double Chance, double Normal, double Max) SpecialAttacks(GameData data, JsonElement equipment)
+    internal static (double Chance, double Normal, double Max, double ExtraHits) SpecialAttacks(GameData data, JsonElement equipment)
     {
-        if (!equipment.TryGetProperty("Attacks", out var at) || at.ValueKind != JsonValueKind.Array) return (0, 0, 0);
-        double chance = 0, normal = 0, max = 0;
+        if (!equipment.TryGetProperty("Attacks", out var at) || at.ValueKind != JsonValueKind.Array) return (0, 0, 0, 0);
+        double chance = 0, normal = 0, max = 0, extraHits = 0;
         foreach (var a in at.EnumerateArray())
         {
             double c = ActionCtx.Num(a, "Chance");
             if (data.Get("Attack", ActionCtx.Str(a, "Attack") ?? "") is not { } atk || !atk.Json.TryGetProperty("Hits", out var hits)
                 || hits.ValueKind != JsonValueKind.Array) continue;
             chance += c;
+            double strikes = 0;
             foreach (var h in hits.EnumerateArray())
             {
                 double count = Math.Max(1, ActionCtx.Num(h, "Count"));
+                strikes += count;
                 if (!h.TryGetProperty("Damage", out var dm) || dm.ValueKind != JsonValueKind.Array) continue;
                 foreach (var d in dm.EnumerateArray())
                     if (d.TryGetProperty("Formula", out var f) && f.TryGetProperty("Data", out var fd))
@@ -1111,8 +1160,9 @@ public static partial class CombatOptimizer
                             case "MelvorBase:MaxHit": max += c * count * ActionCtx.Num(fd, "Percent"); break;
                         }
             }
+            extraHits += c * Math.Max(0, strikes - 1);
         }
-        return (chance, normal, max);
+        return (chance, normal, max, extraHits);
     }
 
     /// <summary>
@@ -1138,13 +1188,13 @@ public static partial class CombatOptimizer
         return strictly;
     }
 
-    private static void AddSetsResolved(CombatMeta meta, ModifierSet m, IReadOnlyDictionary<string, string> worn, Func<JsonElement, bool?> cond)
+    private static void AddSetsResolved(PreparedOptimizerPool pool, ModifierSet m, IReadOnlyDictionary<string, string> worn, Func<JsonElement, bool?> cond)
     {
-        if (meta.AllSetItems.Count == 0) return;
+        if (pool.PossibleSets.Length == 0) return;
         bool any = false;
-        foreach (var id in worn.Values) if (meta.AllSetItems.Contains(id)) { any = true; break; }
+        foreach (var id in worn.Values) if (pool.Meta.AllSetItems.Contains(id)) { any = true; break; }
         if (!any) return;
-        foreach (var setBonus in meta.SetBonuses)
+        foreach (var setBonus in pool.PossibleSets)
         {
             int count = 0;
             // Distinct worn item ids matching this set (same semantics as worn.Values.ToHashSet()).

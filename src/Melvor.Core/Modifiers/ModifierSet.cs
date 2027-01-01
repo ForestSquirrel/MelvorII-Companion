@@ -203,10 +203,15 @@ public sealed class ModifierSet
     /// Appends only active entries from <paramref name="source"/>, resolving conditions inline via <paramref name="isMet"/>.
     /// Skips already-unevaluated entries, unmet conditions, combat effects and notes — for hot-path scoring that only queries totals.
     /// </summary>
-    public void AddEntriesResolved(ModifierSet source, Func<JsonElement, bool?> isMet)
+    public void AddEntriesResolved(ModifierSet source, Func<JsonElement, bool?> isMet) =>
+        AddEntriesResolved(source, isMet, 0);
+
+    /// <summary>Skip a prefix already resolved for the same conditions.</summary>
+    public void AddEntriesResolved(ModifierSet source, Func<JsonElement, bool?> isMet, int start)
     {
-        foreach (var e in source._entries)
+        for (int i = start, end = source._entries.Count; i < end; i++)
         {
+            var e = source._entries[i];
             if (e.Conditional is not { } c)
             {
                 if (e.Unevaluated is null) _entries.Add(e);

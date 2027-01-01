@@ -14,7 +14,7 @@ namespace Melvor.Core.Tests;
 /// </summary>
 public class CombatOptimizerFastPathTests
 {
-    private static GameData BuildSyntheticGameData(int weaponCount = 15, int itemsPerSlot = 12, int enemyCount = 40)
+    internal static GameData BuildSyntheticGameData(int weaponCount = 15, int itemsPerSlot = 12, int enemyCount = 40)
     {
         var items = new List<object>();
 

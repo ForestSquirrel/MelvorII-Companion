@@ -18,7 +18,7 @@ public sealed class PlayerState
     public IReadOnlySet<string> Pets { get; }
     public IReadOnlyDictionary<string, ConstellationNodes> Astrology { get; }
     public IReadOnlySet<string> ToolbeltItems { get; private init; }
-    public IReadOnlySet<string> WornItems { get; }
+    public IReadOnlySet<string> WornItems { get; private init; }
     /// <summary>Agility technique → level (uncapped curve; requirement levels never exceed a cap).</summary>
     public IReadOnlyDictionary<string, int> TechniqueLevels { get; }
     /// <summary>Hunting journal levels of every animal with an entry.</summary>
@@ -66,13 +66,15 @@ public sealed class PlayerState
 
     /// <summary>
     /// The same player with quests assumed claimed and/or a quest step assumed active, and/or other skill XP
-    /// (the planner's later levels), optionally checking requirements on a different toolbelt.
+    /// (the planner's later levels), optionally checking requirements on different equipment or a different toolbelt.
     /// </summary>
     public PlayerState With(IEnumerable<string>? claimed = null, (string Quest, int Step)? activeStep = null, Func<string, bool>? canEquip = null,
-        IReadOnlyDictionary<string, double>? xp = null, IReadOnlySet<string>? toolbeltItems = null) => new(this)
+        IReadOnlyDictionary<string, double>? xp = null, IReadOnlySet<string>? toolbeltItems = null,
+        IReadOnlySet<string>? wornItems = null) => new(this)
     {
         Xp = xp ?? Xp,
         ToolbeltItems = toolbeltItems ?? ToolbeltItems,
+        WornItems = wornItems ?? WornItems,
         AssumedClaimed = claimed is null ? AssumedClaimed : claimed.ToHashSet(StringComparer.Ordinal),
         AssumedActiveStep = activeStep ?? AssumedActiveStep,
         AssumedTask = activeStep is null ? AssumedTask : null,

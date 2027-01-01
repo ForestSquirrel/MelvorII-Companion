@@ -12,6 +12,8 @@ internal sealed partial class Lookups(GameData data, ReverseIndex index)
 {
     public GameData Data { get; } = data;
     public ReverseIndex Index { get; } = index;
+    private readonly Lazy<Melvor.Calc.LoadoutCatalog> _loadouts = new(() => Melvor.Calc.LoadoutCatalog.Create(data, index));
+    public Melvor.Calc.LoadoutCatalog Loadouts => _loadouts.Value;
     public Skills Skills { get; } = new(data, index);
     public EffectText Effects { get; } = new(data, data.PackageRoots);
     private Locations? _locations;

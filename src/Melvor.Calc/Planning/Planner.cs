@@ -34,6 +34,7 @@ public sealed class Planner
 
     /// <summary>Hours since the plan started (timed work and waits so far): passive lanes have produced since 0.</summary>
     private double _clock;
+    private double _prayerSpent;
     /// <summary>Passive lane → the plan hour until which it is already spoken for (what it grows or makes is promised).</summary>
     private readonly Dictionary<string, double> _laneBusy = new(StringComparer.Ordinal);
     /// <summary>What each passive lane (or passive level goal) did, for the report.</summary>
@@ -150,12 +151,6 @@ public sealed class Planner
             .OrderBy(s => s.Skill, StringComparer.Ordinal).ToList();
         return new PlanResult(steps, steps.Sum(s => s.TotalHours), skills, shopping, change, notes, free, currencies, passive, techniques);
 
-        static void Collect(PlanStep s, Dictionary<string, double> into)
-        {
-            foreach (var (k, v) in s.Missing) into[k] = into.GetValueOrDefault(k) + v;
-            foreach (var c in s.Children) Collect(c, into);
-        }
-
         static void CollectFree(PlanStep s, Dictionary<string, double> into)
         {
             foreach (var (k, v) in s.Free) into[k] = into.GetValueOrDefault(k) + v;
@@ -167,6 +162,12 @@ public sealed class Planner
             foreach (var (k, v) in s.Currencies) into[k] = into.GetValueOrDefault(k) + v;
             foreach (var c in s.Children) CollectCurrencies(c, into);
         }
+    }
+
+    private static void Collect(PlanStep s, Dictionary<string, double> into)
+    {
+        foreach (var (k, v) in s.Missing) into[k] = into.GetValueOrDefault(k) + v;
+        foreach (var c in s.Children) Collect(c, into);
     }
 
     private static int Level(double xp) => ExperienceTable.LevelFromXp(xp, LevelCap);
@@ -1227,7 +1228,7 @@ public sealed class Planner
     /// chain can't spend it (a Net's String taking the String made for the Trap); they go back to the bank at the end,
     /// just before the step uses them.
     /// </summary>
-    private void GetInputs(PlanStep step, string goalId, IEnumerable<(string Id, double Quantity)> inputs, int depth, HashSet<string> visiting)
+    private bool GetInputs(PlanStep step, string goalId, IEnumerable<(string Id, double Quantity)> inputs, int depth, HashSet<string> visiting, Func<bool>? stop = null)
     {
         var reserved = new Dictionary<string, double>(StringComparer.Ordinal);
         // Every input is wanted until got: one's row can then be credited for making another (see CoProductCredit).
@@ -1240,6 +1241,9 @@ public sealed class Planner
             if (q - inBank > 1e-9)
             {
                 step.Children.Add(SolveItem(goalId, input, q - inBank, false, depth + 1, visiting));
+                // Only a disposable pricing trial can stop here. Its bank and outstanding
+                // inputs are discarded together. Normal plans always finish the reservation.
+                if (stop?.Invoke() == true) return false;
                 inBank = Math.Max(0, _bank.GetValueOrDefault(input));
             }
             double take = Math.Min(q, inBank);
@@ -1247,6 +1251,7 @@ public sealed class Planner
             _bank[input] = inBank - take;
         }
         foreach (var (input, q) in reserved) _bank[input] = _bank.GetValueOrDefault(input) + q;
+        return true;
     }
 
     /// <summary>
@@ -1343,7 +1348,7 @@ public sealed class Planner
     /// Fights the enemy for <paramref name="hours"/>: its supplies first (sub-steps, unless fight supplies are off), then its
     /// drops, uses and XP through the plan.
     /// </summary>
-    private void Fight(PlanStep step, PlanCombatSource f, double hours, string goalId, int depth, HashSet<string> visiting)
+    private void Fight(PlanStep step, PlanCombatSource f, double hours, string goalId, int depth, HashSet<string> visiting, Func<bool>? stop = null)
     {
         if (f.BankSupplies)
             step.Notes.Add("Loadout without the ammo, runes or potions the bank is short of: sooner than making them for the fastest loadout.");
@@ -1351,6 +1356,7 @@ public sealed class Planner
         FoodNote(step, f);
         step.Enemy = f.EnemyId;
         step.FightLoadout = f.Loadout;
+        _prayerSpent += f.Prayer.SpentPerHour * hours;
         step.Kills += f.KillsPerHour * hours;
         var supplies = FightSupplies(f, hours);
         foreach (var x in supplies.Where(x => x.SelfFed > 0.5))
@@ -1358,7 +1364,14 @@ public sealed class Planner
         if (_fightSupplies)
         {
             _inFightSupplies++;
-            try { GetInputs(step, goalId, supplies.Select(x => (x.Id, x.Need)), depth, visiting); }
+            try
+            {
+                if (!GetInputs(step, goalId, supplies.Select(x => (x.Id, x.Need)), depth, visiting, stop))
+                {
+                    step.Reached = false;
+                    return;
+                }
+            }
             finally { _inFightSupplies--; }
         }
         Apply(step, new PlanRow("enemy:" + f.EnemyId, f.Name, true, 0, f.XpPerHour.Values.Sum(), f.KillsPerHour, f.Gives, f.Costs), hours);
@@ -1447,6 +1460,76 @@ public sealed class Planner
         return list;
     }
 
+    private Planner PricingTrial()
+    {
+        var trial = new Planner(_rates, _xp, _bank, _cancel, _lists, _overnight, _fightSupplies, _tech)
+        {
+            _clock = _clock, _sources = _sources, _options = _options, _prayerSpent = _prayerSpent
+        };
+        foreach (var (lane, end) in _laneBusy) trial._laneBusy[lane] = end;
+        foreach (var (id, count) in _wanted) trial.Want(id, count);
+        return trial;
+    }
+
+    public static bool Affordable(PrayerUsage usage, double hours, double budget) =>
+        Math.Max(usage.ActivationCost, usage.SpentPerHour * hours) <= budget + 1e-9;
+
+    // Price independent branches from the same point in the plan. Only the
+    // winning fight will reserve stock or passive time on the live branch.
+    public (PlanCombatSource? Winner, int Priced, int Built, double TotalHours, double FoodHours, int Cuts) PriceKillAlternatives(
+        IReadOnlyList<PlanCombatSource> fights, double kills, double limit = double.PositiveInfinity, bool bounded = false)
+    {
+        (PlanCombatSource Fight, PlanCombatSource Fed, double Estimate) Price(PlanCombatSource f)
+        {
+            double hours = kills / f.KillsPerHour;
+            var fed = Fed(f, hours);
+            var inputs = FightSupplies(fed, hours).Select(x => (x.Id, x.Need));
+            return (f, fed, UnitCost(hours, inputs, 1));
+        }
+
+        var candidates = fights.SelectMany(Variants).Where(f => f.KillsPerHour is > 0 and < double.PositiveInfinity)
+            .Select(Price).OrderBy(c => c.Estimate).ThenByDescending(c => c.Fight.KillsPerHour).ToArray();
+        int built = 0, cuts = 0;
+        double best = limit;
+        PlanStep? chosen = null;
+        PlanCombatSource? winner = null;
+        static bool Complete(PlanStep s) => s.Reached && s.Children.All(Complete);
+        foreach (var (f, fed, _) in candidates)
+        {
+            _cancel.ThrowIfCancellationRequested();
+            double hours = kills / f.KillsPerHour;
+            if (hours >= best) continue;
+            var trial = PricingTrial();
+            var step = new PlanStep { GoalId = "goal", Title = f.Name };
+            // Completed supply steps only add time. An incomplete child also
+            // disqualifies this trial regardless of the remaining supplies.
+            bool Stop()
+            {
+                if (hours + step.TotalHours < best && Complete(step.Children[^1])) return false;
+                cuts++;
+                return true;
+            }
+            // Every trial starts at the same snapshot used for pricing. Keep
+            // the original food demand on the winner for the final planner.
+            trial.Fight(step, bounded ? fed : f, hours, step.GoalId, 0, [], bounded ? Stop : null);
+            built++;
+            if (!Complete(step) || step.TotalHours >= best) continue;
+            var missing = new Dictionary<string, double>(StringComparer.Ordinal);
+            Collect(step, missing);
+            if (missing.Values.Any(q => q > 1e-3)) continue;
+            best = step.TotalHours;
+            chosen = step;
+            winner = f with { Stocked = null };
+        }
+        double foodHours = 0;
+        if (chosen is { Children.Count: > 0 } && winner?.FoodHp is { PerHour: > 0 })
+        {
+            var foods = _rates.Foods().Select(f => f.ItemId).ToHashSet(StringComparer.Ordinal);
+            foodHours = chosen.Children.Where(c => c.ItemId is { } id && foods.Contains(id)).Sum(c => c.TotalHours);
+        }
+        return (winner, candidates.Length, built, best, foodHours, cuts);
+    }
+
     /// <summary>
     /// A combat mastery task's kills (or damage): the eligible enemy that gets it done in the fewest hours, its supplies
     /// counted, with the best loadout you own for the task's style and stance.
@@ -1456,12 +1539,60 @@ public sealed class Planner
 
     private static string KillTitle(KillGoal g) => g.Label is { } l ? $"{l} ({KillWhat(g)})" : $"Fight: {KillWhat(g)}";
 
+    private IReadOnlyList<PlanCombatSource> PricedKills(KillGoal g)
+    {
+        double points = Math.Max(0, _rates.KillPrayerBudget!.Value - _prayerSpent);
+        var offers = _rates.KillFights(g, _bank, points, _inner, _cancel);
+        bool Eligible(PlanCombatSource f) => f.KillsPerHour is > 0 and < double.PositiveInfinity &&
+            !(f.Chances?.DeathsPerHour > 0) && Affordable(f.Prayer, g.Count / f.KillsPerHour, points);
+        var funded = offers.SelectMany(Variants).Where(Eligible).Select(f => f with { Stocked = null }).ToList();
+        if (!_fightSupplies) return funded;
+        var result = PriceKillAlternatives(funded, g.Count, bounded: true);
+        // Confirm the provisional winner when preparation or scarce stock
+        // can switch the choice. Keep the runner-up until the new bill clears.
+        var confirmed = new HashSet<PlanCombatSource>();
+        while (result.Winner is { } selected && !confirmed.Contains(selected))
+        {
+            double hours = g.Count / selected.KillsPerHour;
+            if (result.TotalHours <= hours + 1e-6 && selected.Prayer.SpentPerHour * hours <= .9 * points &&
+                FightSupplies(Fed(selected, hours), hours).All(x => x.Need <= .9 * _bank.GetValueOrDefault(x.Id))) break;
+            funded.RemoveAll(f => f == selected);
+            if (_rates.ConfirmKill(selected, _cancel) is { } measured && Eligible(measured))
+            {
+                confirmed.Add(measured);
+                funded.Add(measured);
+            }
+            result = PriceKillAlternatives(funded, g.Count, bounded: true);
+        }
+        if (result.Winner is not { } winner) return [];
+        // A pair can exhaust the wallet while one cheap prayer still pays off.
+        if (points > 0 && winner.Prayer.SpentPerHour == 0 &&
+            _rates.SinglePrayer(winner, _cancel) is { } single && Eligible(single))
+        {
+            var check = PriceKillAlternatives([single], g.Count, result.TotalHours, true);
+            if (check.Winner is { } better) (winner, result) = (better, check);
+        }
+        // The marginal food cost jumps when the bank runs out. Also price
+        // a balanced outfit before trading away more accuracy for armour.
+        double food = result.FoodHours * winner.KillsPerHour / g.Count;
+        var basis = winner;
+        foreach (double weight in food > .5 ? new[] { food, .35 } : new[] { food })
+        {
+            if (weight <= 0 || _rates.FoodAlternative(basis, weight, _cancel) is not { } alternative || !Eligible(alternative)) continue;
+            var check = PriceKillAlternatives([alternative], g.Count, result.TotalHours, true);
+            if (check.Winner is { } better) (winner, result) = (better, check);
+        }
+        return [winner];
+    }
+
     private PlanStep SolveKill(KillGoal g)
     {
         var step = new PlanStep { GoalId = g.Id, Title = KillTitle(g) };
         if (g.Count <= 0) return step;
         if (SharedFight(g, step)) return step;
-        var fights = g.Enemies.Count == 0 ? [] : _rates.TaskFights(g.Enemies, g.Style, g.Stance, g.Damage, _inner, _cancel, g.MinHit);
+        bool price = g.Measure == "kills" && _rates.KillPrayerBudget.HasValue && g.Enemies.Count > 0;
+        var fights = g.Enemies.Count == 0 ? [] : price ? PricedKills(g)
+            : _rates.TaskFights(g.Enemies, g.Style, g.Stance, g.Damage, _inner, _cancel, g.MinHit);
         var target = Target(g);
         PlanCombatSource? best = null;
         double bestHours = double.PositiveInfinity, bestJudged = double.PositiveInfinity;
@@ -1478,7 +1609,8 @@ public sealed class Planner
         if (best is null)
         {
             step.Reached = false;
-            step.Notes.Add(g.Enemies.Count == 0 ? "No enemy in an area you can enter fits this task."
+            step.Notes.Add(price ? _rates.KillWarning ?? "No auto-eat loadout with enough supplies was found for this goal."
+                : g.Enemies.Count == 0 ? "No enemy in an area you can enter fits this task."
                 : g.MinHit is { } need ? $"No loadout you own hits any eligible enemy you can reach for {need:N0}+ damage{StyleText(g)}."
                 : g.Evades ? $"No eligible enemy you can reach attacks you and misses with the best loadout you own{StyleText(g)}."
                 : $"None of the eligible enemies you can reach is killed with the best loadout you own{StyleText(g)}.");
@@ -1510,6 +1642,7 @@ public sealed class Planner
     private bool _combatTried;
     /// <summary>Why the plan's combat goals were not planned together (they were searched together, separate fights won).</summary>
     private string? _combatNote;
+    private readonly Dictionary<string, (PlanCombatSource? Fight, double Hours)> _pricedBlocks = new(StringComparer.Ordinal);
     private readonly Dictionary<string, PlanCombatSource> _combatFights = new(StringComparer.Ordinal);
 
     /// <summary>Most compatible-goal searches (beyond one per goal) when several combat goals are planned together.</summary>
@@ -1542,12 +1675,32 @@ public sealed class Planner
             var f = _combatFights[b.Config.Key];
             string owner = b.Advances.Keys.OrderBy(id => order.GetValueOrDefault(id, int.MaxValue)).First();
             var target = blocks.Count == 1 ? step : new PlanStep { GoalId = g.Id, Title = $"Fight {f.Name}{StyleText(b.Config.Style, b.Config.Stance)}" };
-            if (owner == g.Id) Fight(target, f, b.Hours, g.Id, 0, []);
+            double hours = b.Hours;
+            if (_rates.KillPrayerBudget.HasValue && b.Advances.Keys.All(id => byId[id].Measure == "kills"))
+            {
+                // Reprice a shared kill block once, at its owner's position in
+                // the chain. Followers credit the same kills without spending twice.
+                if (!_pricedBlocks.TryGetValue(b.Config.Key, out var paid))
+                {
+                    double count = f.KillsPerHour * hours;
+                    var block = new KillGoal(g.Id, [f.EnemyId], count, b.Config.Style, b.Config.Stance, false, null);
+                    var chosen = PricedKills(block).MaxBy(c => c.KillsPerHour);
+                    _pricedBlocks[b.Config.Key] = paid = (chosen, chosen is null ? 0 : count / chosen.KillsPerHour);
+                }
+                if (paid.Fight is null)
+                {
+                    step.Reached = false;
+                    step.Notes.Add($"No funded auto-eat loadout was found for the shared fight with {f.Name}.");
+                    continue;
+                }
+                (f, hours) = (paid.Fight, paid.Hours);
+            }
+            if (owner == g.Id) Fight(target, f, hours, g.Id, 0, []);
             else
             {
                 target.Enemy = f.EnemyId;
                 target.FightLoadout = f.Loadout;
-                target.Kills += f.KillsPerHour * b.Hours;
+                target.Kills += f.KillsPerHour * hours;
                 target.Notes.Add($"Fought once, as part of \"{KillTitle(byId[owner])}\": this goal advances in the same fight, so it adds no time here.");
             }
             foreach (var (id, amount) in b.Advances) target.Advances[id] = amount;

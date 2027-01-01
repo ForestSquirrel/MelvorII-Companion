@@ -54,6 +54,13 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
 {
     private GameData Data => lk.Data;
 
+    // The no-save setup has an unlimited pantry. Select a default by healing,
+    // without replacing a real character's empty food slot or an explicit "none".
+    private readonly Lazy<string?> _defaultFood = new(() => lk.Data.OfType("Item")
+        .Where(i => i.Json.TryGetProperty("Capabilities", out var c) && c.ValueKind == JsonValueKind.Object &&
+            c.TryGetProperty("MelvorBase:Food", out _))
+        .MaxBy(i => ActionCtx.Num(i.Json.GetProperty("Capabilities").GetProperty("MelvorBase:Food"), "BaseHealing"))?.Id);
+
     private static readonly string[] NotModelled =
     [
         "bonuses with conditions on the fight's state (HP thresholds…)",
@@ -125,7 +132,12 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
         var savedSpell = current?.ReadSelectedSpell().Spell;
         var savedPrayers = current?.ReadSelectedPrayers().Values.ToList() ?? [];
         string? savedFood = current?.ReadSelectedFood(CombatFight.Entity);
-        string? food = req.Food switch { null or "" => savedFood, "none" => null, var f => f };
+        string? food = req.Food switch
+        {
+            null or "" => current is null ? _defaultFood.Value : savedFood,
+            "none" => null,
+            var f => f,
+        };
 
         var probe = new CombatLoadout(gear, null, req.Spell ?? savedSpell, req.Prayers ?? savedPrayers, food);
         var stanceIds = CombatFight.Stances(Data, probe);
@@ -387,7 +399,7 @@ internal sealed class CombatView(Lookups lk, EnemyView enemies, SaveWatcher? sav
     /// <summary>A combat food: HP one eaten item heals with the save's modifiers, the preservation chance, and Hp: what one item is worth (heal ÷ (1 − preservation)).</summary>
     internal sealed record CombatFoodValue(string ItemId, int Heal, double Preservation, double Hp);
 
-    /// <summary>Every combat food with what one item is worth in combat (the save's modifiers, no gear changes); empty without a save.</summary>
+    /// <summary>Every combat food valued with the current combat modifiers and equipment.</summary>
     internal IReadOnlyList<CombatFoodValue> Foods(WorldSnapshot? world = null)
     {
         ModifierSet mods;

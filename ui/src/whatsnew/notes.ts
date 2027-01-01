@@ -22,6 +22,28 @@ export interface WhatsNew {
   sections: WhatsNewSection[];
 }
 
+const v113: WhatsNew = {
+  version: "1.1.3",
+  title: "Faster loadout searches",
+  sections: [
+    {
+      heading: "Faster & Smarter",
+      items: [
+        "Loadout searches got a lot faster.",
+        "Combat sim's best loadout finder now shows more accurate and more relevant loadouts.",
+        "Stable Planner now uses new search engine when it need to look for loadouts.",
+      ],
+    },
+    {
+      heading: "",
+      tone: "hotfix",
+      items: [
+        "Beta Planer still uses old loadout finder engine.",
+      ],
+    },
+  ],
+};
+
 const v112: WhatsNew = {
   version: "1.1.2",
   title: "GP goals and quest guides",
@@ -153,7 +175,7 @@ const v100: WhatsNew = {
   ],
 };
 
-export const RELEASE_NOTES = [v112, v111, v110, v100] as const;
+export const RELEASE_NOTES = [v113, v112, v111, v110, v100] as const;
 const latest = RELEASE_NOTES[0];
 const SEEN_KEY = "melvor-calc.whatsNewHidden";
 
