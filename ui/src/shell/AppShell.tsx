@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { HelpOverlay } from "../help/HelpOverlay";
 import { HoverHint } from "../help/HoverHint";
+import type { PlannerScreenId } from "../data/Navigation";
 import type { SyncStatus } from "../api/types";
 import { SyncStatusBadge } from "./SyncStatusBadge";
 import { UiScalePicker } from "./UiScalePicker";
@@ -11,10 +12,11 @@ import { loadCheckUpdates, saveCheckUpdates, useUpdateCheck } from "../data/upda
 import { UpdateBanner, UpdateSettings } from "./Updates";
 import { WhatsNewDialog } from "./WhatsNew";
 import { shouldShowWhatsNew } from "../whatsnew/notes";
+import { planTabs as classicTabs, usePlan as useClassicPlan } from "../classic/planStore";
 import { planTabs, usePlan } from "../data/planStore";
 import { jobPercent } from "../data/usePolledJob";
 
-export type ScreenId = "items" | "detail" | "tree" | "enemies" | "calc" | "sim" | "combatsim" | "quests" | "live" | "money" | "food" | "planner";
+export type ScreenId = "items" | "detail" | "tree" | "enemies" | "calc" | "sim" | "combatsim" | "quests" | "live" | "money" | "food" | "classic" | "planner";
 
 interface NavItem {
   id: ScreenId;
@@ -35,11 +37,11 @@ const NAV_ITEMS: NavItem[] = [
   { id: "live", label: "Live & Stats", icon: "◉", hint: "What you're doing now" },
   { id: "money", label: "Money making", icon: "◈", hint: "Best GP per hour" },
   { id: "food", label: "Food", icon: "♨", hint: "Best HP per hour of cooking" },
-  { id: "planner", label: "Planner", icon: "☰", hint: "Goals, supplies & upgrades" },
 ];
 
 export interface AppShellProps {
   screen: ScreenId;
+  plannerMode: PlannerScreenId;
   onNavigate: (screen: ScreenId) => void;
   status: SyncStatus;
   /** True when no host is connected and screens show mock data. */
@@ -80,11 +82,47 @@ function markHelpSeen(screen: string) {
   }
 }
 
-export function AppShell({ screen, onNavigate, status, mock, onStatusClick, onOpenFolders, children }: AppShellProps) {
-  const [collapsed, setCollapsed] = useState(loadCollapsed);
+function plannerLabel(id: PlannerScreenId) {
+  return id === "planner" ? "Planner v2 (Beta)" : "Planner";
+}
+
+function PlannerNav({ screen, plannerMode, onNavigate, collapsed }:
+  Pick<AppShellProps, "screen" | "plannerMode" | "onNavigate"> & { collapsed: boolean }) {
+  const classic = useClassicPlan();
+  const classicGoals = classicTabs(classic.goals, classic.meta).filter((t) => !t.meta.done).length;
+  const classicBadge = classic.status && !classic.status.finished ? jobPercent(classic.status.fraction) : classicGoals || undefined;
   const plan = usePlan();
   const planGoals = planTabs(plan.goals, plan.meta).filter((t) => !t.meta.done).length;
   const planBadge = plan.status && !plan.status.finished ? jobPercent(plan.status.fraction) : planGoals ? String(planGoals) : undefined;
+  const beta = plannerMode === "planner";
+  const active = screen === plannerMode;
+  const badge = beta ? planBadge : classicBadge;
+  const label = beta ? plannerLabel(plannerMode) : "Planner (Stable)";
+  const switchTo = beta ? "Switch to Stable mode" : "Switch to Beta mode";
+
+  return (
+    <div className="planner-nav" data-mode={beta ? "beta" : "stable"} data-active={active}>
+      <button type="button" className="planner-nav-open" data-help={`nav.${plannerMode}`}
+        aria-current={active ? "page" : undefined} aria-label={label} data-help-label={collapsed ? label : undefined}
+        onClick={() => onNavigate(plannerMode)}>
+        <span className="nav-icon" aria-hidden="true">☰</span>
+        <span className="nav-text">
+          <span className="nav-label">Planner{badge && <span className="nav-badge">{badge}</span>}</span>
+          <span className="nav-hint">{beta ? "Saved plans" : "Goal tabs"}</span>
+        </span>
+      </button>
+      <button type="button" className="planner-mode-switch" data-help="shell.plannerMode"
+        aria-label="Toggle Planner Beta mode" aria-pressed={beta} title={switchTo}
+        onClick={() => onNavigate(beta ? "classic" : "planner")}>
+        <span>{collapsed ? (beta ? "β" : "S") : (beta ? "Beta" : "Stable")}</span>
+        <span className="planner-mode-arrows" aria-hidden="true" />
+      </button>
+    </div>
+  );
+}
+
+export function AppShell({ screen, plannerMode, onNavigate, status, mock, onStatusClick, onOpenFolders, children }: AppShellProps) {
+  const [collapsed, setCollapsed] = useState(loadCollapsed);
   const toggle = () =>
     setCollapsed((c) => {
       try {
@@ -143,7 +181,9 @@ export function AppShell({ screen, onNavigate, status, mock, onStatusClick, onOp
       document.removeEventListener("click", onClick);
     };
   }, []);
-  const screenLabel = NAV_ITEMS.find((n) => n.id === screen)?.label ?? screen;
+  const screenLabel = screen === "classic" || screen === "planner"
+    ? plannerLabel(screen)
+    : NAV_ITEMS.find((n) => n.id === screen)?.label ?? screen;
   return (
     <>
       <div className="app-shell" inert={!!help}>
@@ -195,15 +235,13 @@ export function AppShell({ screen, onNavigate, status, mock, onStatusClick, onOp
                     {item.icon}
                   </span>
                   <span className="nav-text">
-                    <span className="nav-label">
-                      {item.label}
-                      {item.id === "planner" && planBadge ? <span className="nav-badge">{planBadge}</span> : null}
-                    </span>
+                    <span className="nav-label">{item.label}</span>
                     <span className="nav-hint">{item.hint}</span>
                   </span>
                 </button>
               );
             })}
+            <PlannerNav screen={screen} plannerMode={plannerMode} onNavigate={onNavigate} collapsed={collapsed} />
             <div className="sidebar-footer">
               {collapsed ? null : (
                 <span className="help-anchor" data-help="shell.uiScale">

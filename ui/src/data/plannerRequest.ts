@@ -78,7 +78,10 @@ export function withHunting<T extends WorldPlanRequest | WorldSequenceGoal>(goal
   return hunting && ["item", "goal", "actions", "technique", "guildrank"].includes(goal.mode) ? { ...goal, hunting } : goal;
 }
 
-export function plannerRequest(goals: PlanGoal[], plan: PlanState, luck: LuckLevel): WorldPlanRequest | undefined {
+type RequestSettings = Pick<PlanState, "rules" | "hunting" | "alwaysBestLoadout" | "loadout"
+  | "whitelist" | "blacklist" | "mergeShared" | "fightSupplies">;
+
+export function plannerRequest(goals: PlanGoal[], plan: RequestSettings, luck: LuckLevel): WorldPlanRequest | undefined {
   const sequence: WorldSequenceGoal[] = [];
   if (!goals.length || !Object.values(plan.rules.keep).every(amount)) return;
   for (const goal of goals) {

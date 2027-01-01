@@ -242,7 +242,8 @@ public sealed record QuestStepDto(string Id, string Description, string State, I
 
 public sealed record QuestDto(
     string Id, string Name, string? Icon, string Category, string? Description, string State,
-    string? Requirement, IReadOnlyList<QuestPartDto> Requirements, bool Completable, string? Blocker, IReadOnlyList<QuestStepDto> Steps);
+    string? Requirement, IReadOnlyList<QuestPartDto> Requirements, bool Completable, string? Blocker, IReadOnlyList<QuestStepDto> Steps,
+    ObjectRefDto? BlockerTarget = null, int? BlockerStep = null);
 
 // ---------- Live & Stats ----------
 
@@ -457,9 +458,9 @@ public sealed record MasteryDto(
     IReadOnlyList<string> UnknownConditions);
 
 // Local report review. Only save.bin is Base64, other values are the exact UTF-8 text to export.
-internal sealed record DiagnosticRunDto(string Id, string Subject, DateTime StartedUtc, bool Preview, string State, double ElapsedMs);
+internal sealed record DiagnosticRunDto(string Id, string Planner, string Subject, DateTime StartedUtc, bool Preview, string State, double ElapsedMs);
 internal sealed record DiagnosticRunListDto(bool HasSave, DiagnosticRunDto[] Runs);
-internal sealed record DiagnosticReviewRequest(string? RunId, bool IncludeSave);
+internal sealed record DiagnosticReviewRequest(string? RunId, bool IncludeSave, string? Planner = null);
 internal sealed record DiagnosticReviewDto(Dictionary<string, string> Files, string? SavePreview, string? Components);
-internal sealed record DiagnosticExportRequest(Dictionary<string, string> Files);
+internal sealed record DiagnosticExportRequest(Dictionary<string, string> Files, string? Planner = null);
 internal sealed record DiagnosticExportDto(string Path);

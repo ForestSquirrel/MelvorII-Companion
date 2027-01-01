@@ -170,6 +170,115 @@ public class PlannerTests
         Assert.Equal(ExperienceTable.XpForLevel(15) / 2000, r.TotalHours, 6);
     }
 
+    [Theory]
+    [InlineData(true, 300, 80)]
+    [InlineData(false, 500, 0)]
+    public void Gold_targets_only_count_the_wallet_and_selected_bank_stock_when_enabled(bool useBank, int actions, int stock)
+    {
+        var sales = new PlanSales(12000, new Dictionary<string, long> { ["ore"] = 80, ["pick"] = 50 },
+            _ => 100, new HashSet<string> { "ore", "pick" });
+        var goal = new ActionGoal("g", "mining", ["ore"], 1) { GoldTarget = 50000, UseBank = useBank };
+        var r = new Planner(new FakeRates(), Xp(), Bank(("ore", 80), ("pick", 50))).Run([goal], sales: sales);
+        var step = Assert.Single(r.Steps);
+        Assert.True(step.Reached);
+        Assert.Equal(actions, step.Segments.Sum(s => s.Actions), 6);
+        Assert.Equal(stock, Assert.Single(step.Sales).Stock, 6);
+        Assert.Equal(-stock, r.BankChange.GetValueOrDefault("ore"), 6);
+        Assert.Equal(0, r.BankChange.GetValueOrDefault("pick"));
+        Assert.Equal(50000, step.Gold!.Net + (useBank ? step.Gold.Start : 0), 6);
+    }
+
+    [Fact]
+    public void Gold_goals_can_be_ready_to_sell_without_any_action_and_never_sell_toolbelt_stock()
+    {
+        var goal = new ActionGoal("g", "mining", ["ore"], 1) { GoldTarget = 10 };
+        var r = new Planner(new FakeRates(), Xp(), Bank(("ore", 30))).Run([goal],
+            sales: new PlanSales(0, new Dictionary<string, long> { ["ore"] = 10 }, _ => 1, new HashSet<string> { "ore" }));
+        Assert.Equal(0, r.TotalHours);
+        Assert.Equal(10, Assert.Single(r.Steps[0].Sales).Stock);
+        Assert.Equal(-10, r.BankChange["ore"]);
+    }
+
+    [Fact]
+    public void Earlier_sales_can_cover_a_later_goal_without_selling_any_starting_stock()
+    {
+        var goals = new PlanGoal[] {
+            new ActionGoal("mine", "mining", ["ore"], 20),
+            new ActionGoal("topup", "mining", ["ore"], 1) { GoldTarget = 30 },
+            new ActionGoal("done", "mining", ["ore"], 1) { GoldTarget = 25 },
+        };
+        var r = new Planner(new FakeRates(), Xp(), Bank(("ore", 100))).Run(goals,
+            sales: new PlanSales(0, new Dictionary<string, long> { ["ore"] = 100 }, _ => 1, new HashSet<string> { "ore" }));
+        Assert.Equal(10, Assert.Single(r.Steps[1].Sales).Stock, 6);
+        Assert.Equal(0, Assert.Single(r.Steps[2].Sales).Stock);
+        Assert.Equal(-10, r.BankChange["ore"], 6);
+        Assert.Equal(0.2, r.TotalHours, 6);
+    }
+
+    [Fact]
+    public void Gold_goals_take_shop_input_costs_out_of_the_sale_value()
+    {
+        var rates = new FakeRates { Extra = (_, _) =>
+            [new PlanRow("tool", "Tool", true, 1, 0, 100, D(("tool", 100)), D(("part", 100)))] };
+        rates.RecipeList.Add(new PlanRecipe("shop:part", PlanRecipe.Shop, "Part", D(("part", 1)), D(),
+            D((PlanSales.Gp, 8)), true, null, null, D()));
+        var goal = new ActionGoal("g", "smithing", ["tool"], 1) { GoldTarget = 200, UseBank = false };
+        var r = new Planner(rates, Xp(), Bank()).Run([goal],
+            sales: new PlanSales(100, new Dictionary<string, long>(), _ => 10, new HashSet<string> { "tool" }));
+        Assert.True(r.Steps[0].Reached);
+        Assert.Equal(1, r.TotalHours, 6);
+        Assert.Equal(800, r.Steps[0].Gold!.Spent, 6);
+        Assert.Equal(200, r.Steps[0].Gold!.Net, 6);
+    }
+
+    [Fact]
+    public void Gold_uses_direct_GP_and_local_overrides_and_keeps_unselected_drops()
+    {
+        var rates = new FakeRates { Extra = (_, _) =>
+            [new PlanRow("mixed", "Mixed", true, 1, 200, 100, D(("gem", 10), ("ore", 100)), D(), Earns: D((PlanSales.Gp, 50)))] };
+        var goal = new ActionGoal("g", "mining", ["mixed"], 1)
+        {
+            GoldTarget = 150,
+            SellOverrides = new() { ["mining/mixed"] = new() { ["ore"] = false, ["gem"] = true } },
+        };
+        var r = new Planner(rates, Xp(), Bank()).Run([goal, new ActionGoal("other", "mining", ["ore"], 25)],
+            sales: new PlanSales(0, new Dictionary<string, long>(), _ => 10, new HashSet<string> { "ore" }));
+        Assert.Equal(1, r.Steps[0].Hours, 6);
+        Assert.Equal(50, r.Steps[0].Gold!.Direct, 6);
+        Assert.Equal(100, r.Steps[0].Gold!.Sales, 6);
+        Assert.Equal(100, r.BankChange["ore"], 6);
+        Assert.Equal(250, r.Steps[1].Gold!.Sales, 6);
+    }
+
+    [Theory]
+    [InlineData(20)]
+    [InlineData(1000)]
+    public void A_gold_goal_reserves_materials_for_later_goals_and_does_not_sell_the_item_target(int bars)
+    {
+        var goals = new PlanGoal[] {
+            new ActionGoal("mine", "mining", ["ore"], 0) { GoldTarget = 100 },
+            new ActionGoal("smith", "smithing", ["bar"], bars),
+            new ItemGoal("keep", "bar", bars, true),
+        };
+        var r = new Planner(new FakeRates(), Xp(), Bank()).Run(goals,
+            sales: new PlanSales(0, new Dictionary<string, long>(), _ => 1, new HashSet<string> { "ore", "bar" }));
+        Assert.True(r.Steps[0].Reached);
+        Assert.Equal(100 + 2 * bars, r.Steps[0].Produced["ore"], 6);
+        Assert.Equal(100, r.Steps[0].Gold!.Sales, 6);
+        Assert.Empty(r.Steps[1].Children);
+        Assert.Equal(bars, r.BankChange["bar"], 6);
+    }
+
+    [Fact]
+    public void Gold_goals_with_no_income_still_offer_the_drops_for_selection()
+    {
+        var r = new Planner(new FakeRates(), Xp(), Bank()).Run([new ActionGoal("g", "mining", ["ore"], 0) { GoldTarget = 100 }],
+            sales: new PlanSales(0, new Dictionary<string, long>(), _ => 1, new HashSet<string>()));
+        Assert.False(r.Steps[0].Reached);
+        Assert.Equal(0, r.TotalHours);
+        Assert.Equal("ore", Assert.Single(r.Steps[0].Sales).Item);
+    }
+
     [Fact]
     public void Missing_inputs_become_sub_steps()
     {

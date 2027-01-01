@@ -43,14 +43,17 @@ switch (cmd)
             }
             else
             {
-                var result = DiagnosticReplay.Replay(files, new GameCache(args[5]));
+                var result = DiagnosticReplay.ReplayCalculation(files, new GameCache(args[5]));
                 if (files.TryGetValue("result.json", out var original))
                 {
                     using var doc = JsonDocument.Parse(original);
-                    if (doc.RootElement.TryGetProperty("bestHours", out var hours))
+                    if (doc.RootElement.TryGetProperty(result is PlanResultDto ? "totalHours" : "bestHours", out var hours))
                         Console.WriteLine($"Reported plan hours {hours.GetDouble():F4}");
                 }
-                Console.WriteLine($"Replay plan hours {result.BestHours:F4}, reached {result.Reached}, {result.Rollouts} rollouts in {result.SearchMs:F0} ms");
+                if (result is PlanResultDto stable)
+                    Console.WriteLine($"Planner (Stable) replay hours {stable.TotalHours:F4}, {stable.Steps.Count} steps");
+                else if (result is WorldPlanResultDto beta)
+                    Console.WriteLine($"Planner v2 (Beta) replay hours {beta.BestHours:F4}, reached {beta.Reached}, {beta.Rollouts} rollouts in {beta.SearchMs:F0} ms");
             }
         }
         catch (Exception ex)

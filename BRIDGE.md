@@ -93,11 +93,12 @@ How to handle it:
 | `GET /api/items`, `GET /api/items/{id}`, `GET /api/items/{id}/tree` | Item list, detail, acquisition tree |
 | `GET /api/item-stats` | Equipment stats (`StatInfo[]`: id, name, category) for the Items tab's advanced search; the list's `facets` carry the values |
 | `GET /api/enemies`, `GET /api/enemies/{id}`, `GET /api/areas` | Enemies and combat areas/dungeons |
-| `GET /api/tags`, `GET /api/equipment`, `GET /api/quests` | Tags, gear state, quests |
+| `GET /api/tags`, `GET /api/equipment`, `GET /api/quests` | Tags, gear state, quests. An optional `blockerTarget` links to an item, enemy, dungeon or prerequisite quest. `blockerStep` is the zero-based fallback step. |
+| `GET /api/quests/{id}/guide` | Ordered prerequisite quests followed by the selected quest. Unknown or unregistered IDs return 404. |
 | `GET /api/calc`, `GET /api/calc/{skill}` | Skilling calculators |
 | `GET /api/live` | Live activity |
 | `GET /api/money` | Money making. Each row gives direct `rawGp`, `sellGp` and `sells` per hour of the action. `supplyHours` and `supplyGp` fund that hour from scratch. `chainGp` is the net total per hour including supplies, (raw + sold − fees) / (1 + supply hours). When a supply has no repeatable source the net rate is absent and `missing` identifies the input. Full chain compares alternatives per skill and action. Gross tables use the original setup. |
-| `GET /api/mastery`, `GET /api/mastery/{skill}` | Mastery Guild tasks, progress and ranks. A task may carry `worldMode` to open the Planner by ID. |
+| `GET /api/mastery`, `GET /api/mastery/{skill}` | Mastery Guild tasks, progress and ranks. A task may carry `worldMode` to open Planner v2 by ID. |
 | `GET /api/mastery-task/enemies?task=` | Enemies a combat mastery task can be done on (`EligibleEnemy[]`), with their never-found loot |
 | `GET /api/astrology` | Astrology nodes per constellation: taken, free points, requirements, time to next point |
 | `GET /api/astrology/rare?constellation=` | A constellation's rare things (`SimTarget[]`): expected rate, times seen in the save |
@@ -106,14 +107,14 @@ How to handle it:
 | `POST /api/combat/optimize`, `GET /api/combat/optimize/{id}`, `DELETE /api/combat/optimize/{id}` | Best loadout: a background job (`OptimizeRequest` → `JobStatus<OptimizeResult>`, one at a time; a new start cancels the running one), poll its progress (screening, then simulating) and result, cancel |
 | `POST /api/combat/sim`, `GET /api/combat/sim/{id}`, `DELETE /api/combat/sim/{id}` | Combat simulation: a background job (`SimRequest` → `JobStatus<SimResult>`; progress from the stop condition: hours, XP to the level, events, food eaten, else the compute-time cap), cancel |
 | `POST /api/combat/train`, `GET /api/combat/train/{id}`, `DELETE /api/combat/train/{id}` | Training spots: start a background search (`TrainRequest` → `TrainStatus`, one job at a time; a new start cancels the running one), poll its progress and partial results, cancel |
-| `POST /api/plan`, `GET /api/plan/{id}`, `DELETE /api/plan/{id}` | Deprecated legacy job for clients using `PlanGoal[]` and `PlanResult`. Use `/api/world/plan` with `mode: "sequence"` for ordered goals. |
-| `GET /api/plan/inputs?skills=&combat=` | Deprecated signature of the skills and combat setup used by a legacy result. |
-| `GET /api/plan/progress`, `POST /api/plan/progress` | Deprecated XP and step progress against a legacy baseline. Use `GET /api/world/track` for current progress. |
+| `POST /api/plan`, `GET /api/plan/{id}`, `DELETE /api/plan/{id}` | Planner job using `ClassicPlanGoal[]` and `PlanResult`. |
+| `GET /api/plan/inputs?skills=&combat=` | Signature of the skills and combat setup used by a Planner result. |
+| `GET /api/plan/progress`, `POST /api/plan/progress` | Planner XP and step progress against the supplied baseline. |
 | `GET /api/plan/lists/defaults` | Starting item lists for new goal tabs. The whitelist starts empty and the blacklist excludes geode pickaxes. |
 | `GET /api/plan/passive-setup` | Farming plot categories, composts and saved Ranching pastures (`PlanPassiveSetup`). |
 | `GET /api/plan/mastery-task?task=` | Import the unfinished requirements of a Mastery Guild task as editable plan goals (`PlanTask`). |
-| `GET /api/world/skills` | Skills available to the Planner with their current XP levels and combat flag (`WorldGoalSkill[]`). |
-| `POST /api/world/plan`, `GET /api/world/plan/{id}`, `DELETE /api/world/plan/{id}` | The Planner runs one background job at a time (`WorldPlanRequest` → `JobStatus<WorldPlanResult>`). Mode `goal` trains a skill or a group of combat skills to a level, optionally followed by more levels in `then`. Mode `sequence` combines skill levels, techniques, items, actions, enemy fights, combat drops and checklist lines in order. Mode `technique` trains an Agility technique to its level target. Mode `actions` counts one or more named rows. Mode `item` targets owned stock or new finds. Mode `kills` counts kills, HP damage, qualifying hits or evades across one or more eligible enemies, optionally by style or stance. Mode `task` plans a combat Mastery Guild task (`taskId`). Both modes accept another enemy goal (`secondFight`) or Guild task (`secondTaskId`). Mode `skilltask` plans one skilling, combat level, Slayer assignment, Prayer loot, equipment, Astrology node, sighting, Hunting journal, skill pet or passive production Guild task by ID. Mode `drops` collects `quantity` more of `item` from fights. Mode `slayer` follows a master’s assignments toward a completion count, coin balance or level. The result gives the next step and its end event, a comparison with the default plan, choices with hours saved, alternatives, confidence and any reason the goal is out of reach. Upgrade actions can buy a shop upgrade, equip gear, unlock an Astrology node or earn a Guild rank. Totals include time spent getting supplies, studying and completing tasks. Mode `advance` ranks skills by hours saved over the next `hours` on reference goals. The generated list covers skilling. Supply `goals` to include combat training. `freeInputs` makes inputs free. The server ignores the retired `awayHours` field. DTOs live in `WorldView.cs` |
+| `GET /api/world/skills` | Skills available to Planner v2 with their current XP levels and combat flag (`WorldGoalSkill[]`). |
+| `POST /api/world/plan`, `GET /api/world/plan/{id}`, `DELETE /api/world/plan/{id}` | Planner v2 runs one background job at a time (`WorldPlanRequest` → `JobStatus<WorldPlanResult>`). Mode `goal` trains a skill or a group of combat skills to a level, optionally followed by more levels in `then`. Mode `sequence` combines skill levels, techniques, items, actions, enemy fights, combat drops and checklist lines in order. Mode `technique` trains an Agility technique to its level target. Mode `actions` counts one or more named rows. Mode `item` targets owned stock or new finds. Mode `kills` counts kills, HP damage, qualifying hits or evades across one or more eligible enemies, optionally by style or stance. Mode `task` plans a combat Mastery Guild task (`taskId`). Both modes accept another enemy goal (`secondFight`) or Guild task (`secondTaskId`). Mode `skilltask` plans one skilling, combat level, Slayer assignment, Prayer loot, equipment, Astrology node, sighting, Hunting journal, skill pet or passive production Guild task by ID. Mode `drops` collects `quantity` more of `item` from fights. Mode `slayer` follows a master’s assignments toward a completion count, coin balance or level. The result gives the next step and its end event, a comparison with the default plan, choices with hours saved, alternatives, confidence and any reason the goal is out of reach. Upgrade actions can buy a shop upgrade, equip gear, unlock an Astrology node or earn a Guild rank. Totals include time spent getting supplies, studying and completing tasks. Mode `advance` ranks skills by hours saved over the next `hours` on reference goals. The generated list covers skilling. Supply `goals` to include combat training. `freeInputs` makes inputs free. The server ignores the retired `awayHours` field. DTOs live in `WorldView.cs` |
 | `GET /api/world/combat-tasks?withTaskId=` | Unfinished combat Mastery Guild tasks for the current save (`WorldGuildTask[]`). Each entry includes its skill, category, points, requirements, progress, accessible enemy count, search limit and any reason the planner cannot run it. The optional first ID adds `commonEnemies` for other available tasks. |
 | `GET /api/world/skill-tasks` | Unfinished skilling, combat level, Slayer assignment, Prayer loot, equipment, Astrology node, sighting and Hunting journal Guild tasks with saved progress and counting rules (`WorldSkillTask[]`). |
 | `GET /api/world/slayer` | Active assignments at unlocked Slayer masters, current Slayer level and coin balance (`WorldAssignments`). The picker and forecast DTOs live in `WorldView.Slayer.cs`. |
@@ -127,20 +128,26 @@ How to handle it:
 | `GET /api/paths`, `PUT /api/paths`, `POST /api/paths/browse`, `POST /api/restart` | Game & save folders (`GamePaths`): the player's own folders in `settings.json` (`GameDir`, `SaveDir`; blank = automatic), else Steam (registry, `libraryfolders.vdf`, drive roots) and `%APPDATA%`. PUT validates (400 with the reason); a new save folder applies at once, a new game folder after `POST /api/restart` (the app relaunches with `--restart`). `browse` opens the Windows folder picker. All 404/400 in the CLI host (no `Paths`/`Restart`/`PickFolder` in `ToolHostOptions`). When no game folder works, the host starts in **setup mode**: only these routes, `/api/help` and `/api/status` (`state: "setup"`, `message`: why) |
 | `GET /api/help/{lang}` | The user's `help.<lang>.json` override for Help mode (`HelpOverride`: path + entries; 404 when none, 400 with the file's problem when it doesn't parse) from the settings folder or the exe's folder |
 | `POST /api/diagnostics/runs` | Recent calculations for the current character, newest first (`DiagnosticRunList`) |
-| `POST /api/diagnostics/review` | Freeze a report for `{ runId, includeSave }`. Use a null run ID to omit calculation data. Returns `DiagnosticReview`. |
-| `POST /api/diagnostics/export` | Encrypt the selected `{ files }` and ask for a destination. Returns `{ path }` or 204 on cancellation. In a browser the response is the ZIP download. |
+| `POST /api/diagnostics/review` | Freeze a report for `{ planner, runId, includeSave }`. Use a null run ID to omit calculation data. Returns `DiagnosticReview`. |
+| `POST /api/diagnostics/export` | Encrypt the selected `{ planner, files }` and ask for a destination. Returns `{ path }` or 204 on cancellation. In a browser the response is the ZIP download. |
 | `GET /icons/*` | Cached game icons (webp, missing-art fallback) |
 
 Bad requests return `{ "error": "..." }`; the client surfaces it as `ApiError.message`.
 
 ### Diagnostic reports
 
-Open **Report a bug** in the sidebar or under **Plan options**. The host keeps the last three
-Planner jobs in memory, including previews and cancellations. Each refers to the same save
+Open **Report a bug** in the sidebar or under **Plan options** in either planner. The dialog
+defaults to the workspace selection. Changing the planner in the dialog resets optional
+attachments and leaves the workspace unchanged. The host keeps the last three jobs for
+each planner in memory, including previews and cancellations. Each refers to the same save
 read as the calculation. A later autosave cannot replace it. A job that expires before review
 must be reselected. A report without a calculation can include the current save.
 
-The user explicitly selects any save, current draft and named plans. The review shows
+Runs, requests, timings, environment details and drafts identify the planner as `stable` or
+`beta`. The chosen run determines the version in the report. The GitHub summary and ZIP
+filename identify it even when the report has no calculation.
+
+The user explicitly selects any save, current draft and named v2 plans. The review shows
 the exact files and lets the user deselect each one. The readable save summary and
 component tree are local inspection aids. Only the original compressed payload goes into
 `save.bin`. It includes character identifiers and may include fields the companion cannot
@@ -175,12 +182,61 @@ Treat reports as untrusted input. Anyone with the public key can create one. Rev
 request before choosing replay and use a resource-limited environment for outside reports.
 The CLI decrypts the allowlisted files in memory. Replay uses `save.bin`, `request.json`
 and an existing game data cache, checking the game version when `environment.json` is present.
-It runs as a preview without polling the local player's save, installing a tracker or writing
+The CLI dispatches `request.json` to the Stable solver or a v2 preview. Older requests
+without a `planner` field use v2. Both run without polling the local player's save, installing a tracker or writing
 a drift log. For a useful comparison use the reported companion build. Phase durations are
 wall-clock milliseconds between planner progress updates. Memory readings refer to the
 managed heap of the whole app. Timing can vary between machines and runs.
 
-### One Planner for goals and one-off questions
+### Two independent planners
+
+**Planner** uses the v0.7.3 goal tabs, automatic calculation and live progress
+in `ui/src/classic`. Its goals, settings, layout, checklist and result use
+`classic.*` in local storage. **Planner v2 (Beta)** keeps its existing
+`planner.*` storage, saved plans and world tracker. Each has its own job
+and cancellation endpoint. They share the read-only save, rate providers,
+default item lists, passive setup and Guild task lookup. Neither loads
+the other’s plan.
+
+The sidebar opens **Stable** by default. Switching modes or opening a planner
+through a direct link updates `melvor-calc.plannerMode` and shows that
+planner’s badge. The switch leaves both job slots and the v2 tracker alone.
+
+**+ Plan** adds a goal or targets in Planner. **+ v2** adds a new goal in
+Planner v2. Shift-click also opens the selected planner. Training and Guild
+task previews open in v2.
+
+### Stable Planner sales
+
+`/api/plan` accepts an optional `sellByDefault` array of item IDs. Each goal can
+override it with `sellOverrides[activity][itemId]` set to true or false. Use the
+activity key returned in each step's `sales`. Reset removes that activity's overrides.
+Sale quantities distinguish newly produced units (`sold`) from existing bank units
+(`stock`). The projected bank change deducts both after reserving supplies.
+
+An action goal can supply `goldTarget` in place of `count`. With `useBank` enabled,
+the target includes the wallet and eligible stock of the selected outputs. With it
+disabled, the goal earns the full amount from scratch. Root `gold` totals include
+direct GP, planned sales and shop costs. The baseline and tracking response carry
+the wallet in GP. Progress reflects wallet and inventory changes in the read-only save.
+
+### Quest guide
+
+The Quests list keeps its inexpensive unlock check. **Show guide** fetches a route
+for one quest and refreshes it when the save changes. Each entry has `id`, `name`
+and `tasks`. Each task has a stable `key`, one-based `step` and `task` numbers
+(zero for quest requirements or claiming), and `goals`. The guide skips finished
+tasks. Opening a claimed quest directly shows its original tasks for reference.
+
+Each goal and its recursive `children` have a `label` and `status` of `action`,
+`needed`, `met`, `planned`, `choice` (any child suffices) or `unknown`.
+Optional `type`, `id` and `icon` identify a destination. `from` links to a task
+that supplies an item. `current` and `target` describe a condition or allocated
+stock and the amount needed. One selected source is expanded per material.
+Quantities use base recipes, full objectives for unfinished tasks, and bank
+stock allocated in task order. Random drops do not guarantee a completion count.
+
+### Planner v2 (Beta) goals and one-off questions
 
 **Plan** edits ordered goal tabs and follows the open plan across saves.
 It shows the next instruction, progress and checklist controls above the goal.
@@ -320,11 +376,6 @@ Following, preserving counters for actions, sales, kills and drops.
   original calculation. **Original plan** restores the original view.
   A blocked sale or missing source hides stale instructions. A recorded
   combat death clears the stopped route.
-
-The compatibility routes for the old solver, input signature and progress
-emit `Deprecation: @1798329600`. Shared helper endpoints remain active.
-The original solver remains available for tests and comparisons. The
-Planner UI uses only the world model to calculate and follow a plan.
 
 ### Skill levels and XP targets
 
@@ -677,7 +728,7 @@ an earlier path. The legacy `goal` plus `then` form accepts skill levels only.
 The world model prices each part's `baselineHours` using its default
 route from the projected start of that goal. The list adds those times
 when all parts have a baseline. The UI calls this the default route.
-The deprecated solver used for comparison tests can count fractional actions. Here, item and technique goals and
+The original Planner can count fractional actions. In Planner v2, item and technique goals and
 level goals for Artisan skills, Cooking, Herblore and Firemaking finish
 whole actions. The last craft can carry XP past the target. A supplier
 in the same skill also advances that level.

@@ -200,6 +200,40 @@ public class EventLoopTests
         Assert.True(run.Reached);
     }
 
+    private sealed class CraftRates : IWorldRates
+    {
+        public string? SkillEntity(string skillKey) => Skill;
+        public int TechniqueCap(string techniqueId) => 10;
+
+        public IReadOnlyList<PlanRow> Rows(WorldSnapshot world, string skillKey) =>
+        [
+            new("amulet", "Amulet", true, 1, 200, 10, new Dictionary<string, double> { ["amulet"] = 10 },
+                new Dictionary<string, double> { ["ore"] = 20, ["potion"] = 10 }),
+            new("amulet", "Amulet", true, 1, 80, 8, new Dictionary<string, double> { ["amulet"] = 8 },
+                new Dictionary<string, double> { ["ore"] = 16 }, PlanRow.NoPotion),
+        ];
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Offline_crafting_loses_the_potion_bonus_then_stalls_only_when_ore_runs_out(bool whole)
+    {
+        var start = At(0, ore: 26);
+        start = start with { Bank = start.Bank.Add("potion", new Flow(5)) };
+        var options = new LoopOptions { Away = [new AwayPeriod(0, 2)], HorizonHours = 2, WholeActions = whole };
+        var run = EventLoop.Run(start, new CraftRates(), "skill", new WorldGoal.Xp(Skill, 1000), new HoldPolicy("amulet", null), options);
+
+        // Five boosted crafts in half an hour, eight unboosted in the next hour, then idle.
+        Assert.Equal(180, run.End.Xp[Skill].Value, 8);
+        Assert.Equal(13, run.End.Stock("amulet"), 8);
+        Assert.Equal(0, run.End.Stock("potion"), 8);
+        Assert.Equal(0, run.End.Stock("ore"), 8);
+        Assert.Equal(0.5, run.Events.Single(e => e.Event is InputRunsOut { Item: "potion" }).Hours, 8);
+        Assert.Equal(1.5, run.Events.Single(e => e.Event is InputRunsOut { Item: "ore" }).Hours, 8);
+        Assert.Equal(1, run.Stretches.Where(s => s.Variant == PlanRow.NoPotion && s.Running).Sum(s => s.Hours), 8);
+    }
+
     private sealed class CountingFastest : IActivityPolicy
     {
         public List<double> Hours { get; } = [];

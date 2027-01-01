@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { useMemo } from "react";
+import { actionIcon } from "../api/icons";
 import type { CalcRow, CalcSkill, WorldGoalSkill } from "../api/types";
 import { IconPicker, type IconOption } from "../components/IconPicker";
 import { formatLevel } from "../lib/format";
@@ -29,7 +30,7 @@ export function ActionPicker({ rows, value, fallback, loading, onPick, placehold
       const key = r.group ?? "";
       const list = groups.get(key) ?? [];
       list.push({
-        id: r.id, name: r.name, icon: r.icon, group: r.group, dim: !r.unlocked,
+        id: r.id, name: r.name, icon: actionIcon(r.icon, r.items), group: r.group, dim: !r.unlocked,
         sub: ["Level " + r.levelRequired, !r.unlocked && "Locked", r.detail].filter(Boolean).join(" · "),
         title: r.unlocked ? undefined : r.requirement,
       });

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { useState } from "react";
-import type { OptimizeCandidate, PlanGoal, TrainRequest, TrainSpot, TrainStatus } from "../api/types";
+import type { OptimizeCandidate, ClassicPlanGoal, TrainRequest, TrainSpot, TrainStatus } from "../api/types";
 import { AddToPlanButton } from "../components/AddToPlanButton";
 import { useNavigation } from "../data/Navigation";
 import { newGoalId } from "../data/planStore";
@@ -180,7 +180,7 @@ function TrainingSpotRow({
   const lowest = Math.min(...skills.map((s) => levels?.[s] ?? 1));
   const { openTraining } = useNavigation();
   const target = Math.min(VIRTUAL_CAP, (Number.isFinite(lowest) ? lowest : 1) + 1);
-  const planGoal = (): PlanGoal[] => [
+  const planGoal = (): ClassicPlanGoal[] => [
     {
       id: newGoalId(),
       kind: "combat",
@@ -236,7 +236,7 @@ function TrainingSpotRow({
           Use this
         </button>
         {lowest < VIRTUAL_CAP && <button type="button" className="btn btn--small" data-help="train.nextSteps" onClick={planHere}>
-          Plan this fight
+          Plan this fight in v2
         </button>}
         {lowest < VIRTUAL_CAP && <AddToPlanButton title="A goal to train these skills here (change the target level in the Planner)" goals={planGoal} />}
       </div>

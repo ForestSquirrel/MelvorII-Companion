@@ -18,6 +18,13 @@ assert.equal(nextPlanName([{ name: "PvM" }, { name: "Training plan 4" }]), "Plan
 assert.equal(nextPlanName([{ name: "pLAn 10" }, { name: "Plan 2" }]), "Plan 11");
 
 const item = { id: "ore", type: "Item", name: "Ore" };
+const { actionIcon } = await load("api/icons.ts");
+const catches = [{ item: { icon: "cod.png" }, perHour: 20 }, { item: { icon: "shrimp.png" }, perHour: 40 }];
+assert.equal(actionIcon("Assets/Icons/missing_artwork.png", catches), "shrimp.png");
+assert.equal(actionIcon(undefined, [{ item: catches[1].item, quantity: 4 }, { item: catches[0].item, quantity: 2 }]), "shrimp.png");
+assert.equal(actionIcon("spot.png", catches), "spot.png");
+assert.equal(actionIcon(undefined, []), undefined);
+
 const goals = [
   { id: "a", group: "group", kind: "item", item: "bars", quantity: 3, useBank: false, sources: { ore: "buy" } },
   { id: "b", group: "group", kind: "action", rowId: "bars", skill: "smithing", count: 4 },
@@ -299,3 +306,147 @@ assert.equal(ranked.sequence[0].rankId, rank.rankId);
 const restoredRank = recoverPlan(ranked, () => "restored").goals[0];
 assert.deepEqual(worldGoal(restoredRank), worldGoal(rank));
 console.log("Planner requests, Guild ranks, migration, shared supplies, alternatives, replay, tree, forecasts and shared hunting passed");
+
+// Simulate an existing v2 installation, then edit both stores in the same browser.
+const storage = new Map([["planner.plan", JSON.stringify([rank])]]);
+globalThis.localStorage = {
+  getItem: key => storage.get(key) ?? null,
+  setItem: (key, value) => storage.set(key, value),
+  removeItem: key => storage.delete(key),
+};
+globalThis.window = { clearTimeout, setTimeout };
+const classic = await load("classic/planStore.ts");
+// Bulk list edits are staged separately from persisted settings.
+{
+  const { editList, listMatches } = await load("classic/itemLists.ts");
+  const catches = Array.from({ length: 60 }, (_, i) => ({
+    id: String(i), name: "Fish " + i, type: "Item", obtainedFrom: ["Fishing", "Combat"], owned: i,
+    sellsFor: { amount: 10, currency: { id: "MelvorBase:GoldPieces" } },
+  }));
+  const catalog = [...catches, { ...catches[0], type: "Pet" }, { ...catches[0], id: "unsellable", sellsFor: undefined },
+    { ...catches[0], id: "bait", obtainedFrom: ["Shop"], tags: ["Fishing"] }];
+  const fishing = listMatches(catalog, "sellByDefault", new Set(), "", "Fishing", false, false);
+  assert.deepEqual(fishing, catches);
+  const original = { sellByDefault: ["bait"], whitelist: ["0"], blacklist: [] };
+  const bulk = editList(original, "sellByDefault", fishing.map(i => i.id), true);
+  assert.equal(bulk.sellByDefault.length, 61);
+  assert.deepEqual(editList(bulk, "sellByDefault", fishing.map(i => i.id), false), original);
+  const withoutOne = editList(bulk, "sellByDefault", ["1"], false);
+  assert.equal(listMatches(catalog, "sellByDefault", new Set(withoutOne.sellByDefault), " FISH ", "Fishing", true, true).length, 58);
+  const ignored = editList(bulk, "blacklist", ["0"], true);
+  assert.deepEqual(ignored.whitelist, []);
+  assert.deepEqual(ignored.sellByDefault, bulk.sellByDefault);
+  assert.deepEqual(editList(ignored, "whitelist", ["0"], true), bulk);
+  assert.deepEqual(original.sellByDefault, ["bait"]);
+}
+const v2 = await load("data/planStore.ts");
+const read = key => JSON.parse(storage.get(key));
+classic.addGoalTab([goals[0]]);
+classic.addTargets("group", [goals[1]]);
+classic.setLists({ whitelist: ["ore"] });
+classic.setLists({ sellByDefault: ["salmon"] });
+classic.setMergeShared(true);
+classic.setOvernight(true);
+assert.deepEqual(read("planner.plan"), [rank]);
+assert.equal(storage.has("planner.lists"), false);
+assert.equal(storage.has("planner.mergeShared"), false);
+const grouped = read("classic.plan");
+assert.equal(grouped.length, 2);
+assert.equal(classic.planTabs(grouped, read("classic.goalMeta")).length, 1);
+v2.addGoalTab([goals[2]]);
+v2.setLists({ blacklist: ["ore"] });
+v2.setMergeShared(false);
+assert.deepEqual(read("planner.plan"), [rank, goals[2]]);
+assert.deepEqual(read("classic.lists").whitelist, ["ore"]);
+assert.deepEqual(read("classic.lists").sellByDefault, ["salmon"]);
+assert.equal(storage.get("classic.mergeShared"), "1");
+assert.deepEqual(read("classic.plan"), grouped);
+
+const calls = [];
+globalThis.fetch = async (path, init) => {
+  calls.push([path, init.method, init.body && JSON.parse(init.body)]);
+  if (init.method === "DELETE") return new Response(null, { status: 204 });
+  return Response.json({ jobId: "classic-job", finished: false });
+};
+await classic.computePlan("save");
+// Stable reports attach only editable settings and goals, even during a job with v2 goals in storage.
+const draft = classic.captureStablePlan();
+assert.deepEqual(JSON.parse(JSON.stringify(draft)).goals, grouped);
+assert.deepEqual(draft.whitelist, ["ore"]);
+assert.deepEqual(draft.sellByDefault, ["salmon"]);
+assert.ok(draft.overnight && draft.mergeShared);
+for (const key of ["status", "result", "computedFor", "computedVersion", "error"]) assert.ok(!(key in draft));
+classic.cancelPlan();
+assert.equal(calls[0][0], "/api/plan");
+assert.equal(calls[0][2].overnight, true);
+assert.deepEqual(calls[0][2].sellByDefault, ["salmon"]);
+assert.deepEqual(calls[0][2].goals.map(goal => goal.id), ["a", "b"]);
+assert.deepEqual(calls[1].slice(0, 2), ["/api/plan/classic-job", "DELETE"]);
+const { exportGoal } = await load("classic/exportGoal.ts");
+const stableTab = classic.planTabs(grouped, draft.meta)[0];
+stableTab.meta = { ...stableTab.meta, done: true, fightSupplies: false };
+stableTab.goals[0] = { ...stableTab.goals[0], groupLabel: "Smelting", overnight: true };
+const originalTargets = structuredClone(stableTab.goals);
+const betaWorkspace = { drafts: [] };
+const beforeExport = new Map(storage);
+const gpTab = { ...stableTab, goals: [{ ...goals[1], goldTarget: 500 }] };
+assert.match(exportGoal(gpTab, "Gold", draft, "Cautious", betaWorkspace).error, /Stable/);
+const { goldProgress } = await load("classic/plannerLogic.ts");
+const gpStep = {
+  gold: { start: 200, target: 500, countBank: false },
+  sales: [{ item: "salmon", price: 10, stock: 0, sold: 50, keep: 0 }],
+  children: [],
+};
+const gpLive = (wallet, fish) => ({ wallet, bank: () => fish, startBank: { salmon: 20 } });
+assert.deepEqual(goldProgress(gpStep, gpLive(200, 70)), { earned: 0, sellable: 500, total: 500 });
+assert.deepEqual(goldProgress(gpStep, gpLive(700, 20)), { earned: 500, sellable: 0, total: 500 });
+gpStep.gold.countBank = true;
+gpStep.sales[0].stock = 15;
+gpStep.sales[0].keep = 5;
+assert.deepEqual(goldProgress(gpStep, gpLive(200, 20)), { earned: 200, sellable: 150, total: 350 });
+const plansKey = "melvor-calc.worldPlans";
+const exported = exportGoal(stableTab, "Smelting", draft, "Cautious", betaWorkspace).saved;
+assert.deepEqual(stableTab.goals, originalTargets);
+assert.equal(exported.name, "[StableExport] Smelting");
+assert.equal(exported.result, undefined);
+assert.equal(exported.editor.tab, "overview");
+assert.equal(exported.editor.luck, "Cautious");
+assert.equal(exported.editor.goals.length, 2);
+assert.equal(new Set(exported.editor.goals.map(g => g.id)).size, 2);
+for (const g of exported.editor.goals) {
+  assert.ok(!["a", "b"].includes(g.id));
+  for (const key of ["group", "groupLabel", "overnight"]) assert.ok(!(key in g));
+  assert.equal(exported.editor.meta[g.id].done, undefined);
+  assert.equal(exported.editor.meta[g.id].fightSupplies, false);
+}
+assert.deepEqual(exported.request.sequence.map(g => g.mode), ["item", "actions"]);
+assert.equal(exported.request.sequence[0].fromScratch, true);
+assert.equal(exported.request.sequence[0].sources.ore, "buy");
+assert.ok(exported.request.sequence.every(g => g.fightSupplies === false));
+assert.deepEqual(exported.request.whitelist, ["ore"]);
+assert.ok(exported.request.mergeShared);
+assert.equal(exported.editor.overnight, undefined);
+assert.equal(calls.length, 2);
+for (const [k,v] of beforeExport) assert.equal(storage.get(k), v);
+exported.editor.goals[0].sources.ore = "changed";
+assert.equal(grouped[0].sources.ore, "buy");
+assert.equal(exportGoal(stableTab, "Smelting", draft, "Practical", betaWorkspace).saved.name, "[StableExport] Smelting (2)");
+assert.equal(exportGoal(stableTab, "Smelting", draft, "Practical", {
+  listName: "[StableExport] Smelting (3)", drafts: [{ name: "[StableExport] Smelting (4)" }],
+}).saved.name, "[StableExport] Smelting (5)");
+const incomplete = { ...stableTab, goals: [grouped[0], { kind: "item", id: "missing" }] };
+assert.match(exportGoal(incomplete, "Incomplete", draft, "Practical", betaWorkspace).error, /target 2/);
+assert.equal(read(plansKey).length, 3);
+const writeLocal = localStorage.setItem;
+localStorage.setItem = () => { throw new Error("Quota exceeded"); };
+assert.match(exportGoal(stableTab, "Full", draft, "Practical", betaWorkspace).error, /storage/);
+localStorage.setItem = writeLocal;
+assert.equal(read(plansKey).length, 3);
+assert.equal(read(plansKey)[0].editor.goals[0].sources.ore, "buy");
+storage.set(plansKey, "unreadable");
+assert.match(exportGoal(stableTab, "Unreadable", draft, "Practical", betaWorkspace).error, /storage/);
+assert.equal(storage.get(plansKey), "unreadable");
+console.log("Stable goal export, independent targets, name collisions, validation and storage failures passed");
+classic.clearPlan();
+assert.deepEqual(read("planner.plan"), [rank, goals[2]]);
+console.log("Planner storage, grouped targets, job routing and cancellation passed");

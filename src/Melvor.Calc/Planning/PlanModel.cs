@@ -15,6 +15,8 @@ public enum LevelMethod
 /// <summary>One goal of a plan. Goals run in order; each starts from the XP and bank the previous ones left.</summary>
 public abstract record PlanGoal(string Id)
 {
+    public Dictionary<string, Dictionary<string, bool>>? SellOverrides { get; init; }
+
     /// <summary>
     /// Item → the source to get it by, for the goal's item steps and the inputs it needs ("row:skill/rowId", "enemy:id"
     /// or <see cref="Planner.BuySource"/>); others take the fastest.
@@ -49,6 +51,7 @@ public sealed record SkillLevelGoal(string Id, string Skill, int Target, LevelMe
 /// <see cref="UseBank"/>: as for <see cref="SkillLevelGoal.UseBank"/>.
 public sealed record ActionGoal(string Id, string Skill, IReadOnlyList<string> Rows, double Count) : PlanGoal(Id)
 {
+    public double? GoldTarget { get; init; }
     public bool UseBank { get; init; } = true;
 }
 
@@ -465,6 +468,9 @@ public sealed record PlanSkillChange(string Skill, int FromLevel, int ToLevel, d
 /// </summary>
 public sealed class PlanStep
 {
+    public List<PlanSale> Sales { get; } = [];
+    public PlanGold? Gold { get; set; }
+
     public required string GoalId { get; init; }
     public required string Title { get; set; }
     /// <summary>What the step is about, for links: an item (item goals), a calculator row (skill + row), a skill.</summary>

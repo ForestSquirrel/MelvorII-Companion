@@ -5,6 +5,8 @@ import type { Quest, QuestPart } from "../api/types";
 import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { useGameData } from "../data/GameDataContext";
+import { QuestGuide } from "./QuestGuide";
+import { useNavigation } from "../data/Navigation";
 import { useFetch } from "../data/useFetch";
 
 const STATE_LABEL: Record<Quest["state"], string> = {
@@ -19,6 +21,8 @@ export function QuestsScreen({ hostConnected }: { hostConnected: boolean }) {
   const quests = useFetch(hostConnected ? api.quests : null, `quests@${version}`);
   const [open, setOpen] = useState<string | undefined>();
   const [hideDone, setHideDone] = useState(false);
+  const [guide, setGuide] = useState<{ id: string; step?: number }>();
+  const nav = useNavigation();
   const scrollRef = useRef<HTMLDivElement>(null);
   // Ctrl+click on a quest chip: show that quest (even if it's a hidden completed one) and scroll to it.
   const openQuest = useCallback((id: string) => {
@@ -29,7 +33,17 @@ export function QuestsScreen({ hostConnected }: { hostConnected: boolean }) {
     );
   }, []);
 
-  const list = quests.value ?? [];
+  const jump = (q: Quest) => {
+    const target = q.blockerTarget;
+    if (target?.type === "Quest") openQuest(target.id);
+    else if (target?.type === "Item") nav.openItem(target.id);
+    else if (target?.type === "Enemy") nav.openEnemy(target.id);
+    else if (target?.type === "Dungeon") nav.openArea(target.id);
+    else setGuide({ id: q.id, step: q.blockerStep });
+  };
+
+  const list = useMemo(() => quests.value ?? [], [quests.value]);
+  const selected = list.find(q => q.id === guide?.id);
   const shown = useMemo(() => list.filter((q) => !hideDone || q.state !== "Claimed"), [list, hideDone]);
   const categories = useMemo(() => {
     const map = new Map<string, Quest[]>();
@@ -50,61 +64,69 @@ export function QuestsScreen({ hostConnected }: { hostConnected: boolean }) {
   if (!quests.value) return <p className="empty-inline">{quests.error ?? "Loading quests…"}</p>;
 
   return (
-    <div className="screen quests-screen">
-      <header className="screen-header">
-        <div>
-          <h1 className="screen-title">Quests</h1>
-          <p className="screen-subtitle">
-            Every quest and its steps in order, with what each step needs. Claimed quests are dimmed.
-          </p>
-        </div>
-        <label className="toggle" data-help="quests.hideDone">
-          <input type="checkbox" checked={hideDone} onChange={(e) => setHideDone(e.target.checked)} />
-          Hide completed
-        </label>
-      </header>
+    <>
+      {selected && <QuestGuide key={selected.id} quest={selected} focusStep={guide?.step} quests={list}
+        onBack={() => setGuide(undefined)} />}
+      <div className="screen quests-screen" style={selected ? { display: "none" } : undefined}>
+        <header className="screen-header">
+          <div>
+            <h1 className="screen-title">Quests</h1>
+            <p className="screen-subtitle">
+              Every quest and its steps in order, with what each step needs. Claimed quests are dimmed.
+            </p>
+          </div>
+          <label className="toggle" data-help="quests.hideDone">
+            <input type="checkbox" checked={hideDone} onChange={(e) => setHideDone(e.target.checked)} />
+            Hide completed
+          </label>
+        </header>
 
-      <div className="quests-scroll" ref={scrollRef}>
-        {categories.map((cat) => (
-          <section className="quest-category" key={cat.name}>
-            <h2 className="section-heading">
-              {cat.name} <span className="quest-count">{cat.items.length}</span>
-            </h2>
-            <div className="quest-list">
-              {cat.items.map((q) => (
-                <QuestCard
-                  key={q.id}
-                  q={q}
-                  open={open === q.id}
-                  onToggle={() => setOpen(open === q.id ? undefined : q.id)}
-                  onOpenQuest={openQuest}
-                />
-              ))}
-            </div>
-          </section>
-        ))}
+        <div className="quests-scroll" ref={scrollRef}>
+          {categories.map((cat) => (
+            <section className="quest-category" key={cat.name}>
+              <h2 className="section-heading">
+                {cat.name} <span className="quest-count">{cat.items.length}</span>
+              </h2>
+              <div className="quest-list">
+                {cat.items.map((q) => (
+                  <QuestCard
+                    key={q.id}
+                    q={q}
+                    open={open === q.id}
+                    onToggle={() => setOpen(open === q.id ? undefined : q.id)}
+                    onOpenQuest={openQuest}
+                    onJump={() => jump(q)}
+                    onGuide={() => setGuide({ id: q.id })}
+                  />
+                ))}
+              </div>
+            </section>
+          ))}
+        </div>
       </div>
-    </div>
+    </>
   );
 }
 
-function QuestCard(props: { q: Quest; open: boolean; onToggle: () => void; onOpenQuest: (id: string) => void }) {
+function QuestCard(props: { q: Quest; open: boolean; onToggle: () => void; onGuide: () => void; onJump: () => void; onOpenQuest: (id: string) => void }) {
   const { q, open, onToggle, onOpenQuest } = props;
   const done = q.state === "Claimed";
   return (
     <div data-quest={q.id} className={["quest-card", done ? "quest-card--done" : "", open ? "quest-card--open" : ""].filter(Boolean).join(" ")}>
-      <button type="button" className="quest-card-head" onClick={onToggle}>
+      <div className="quest-card-head">
+        <button type="button" className="quest-toggle" onClick={onToggle} aria-expanded={open} aria-label={q.name} />
         <ItemIcon icon={q.icon ?? "Assets/Icons/Quests.png"} name={q.name} size={26} />
         <span className="quest-card-name">
           <span className="quest-title">{q.name}</span>
           <span className="quest-state">
             {STATE_LABEL[q.state]}
             {q.completable && q.state !== "Claimed" ? <span className="quest-tag quest-tag--ready">can complete</span> : null}
-            {!q.completable && q.state !== "Claimed" && q.blocker ? <span className="quest-tag quest-tag--blocked">{q.blocker}</span> : null}
+            {!q.completable && q.state !== "Claimed" && q.blocker ? <button type="button" className="quest-tag quest-tag--blocked" data-help="quests.jump" onClick={props.onJump}>{q.blocker} ↗</button> : null}
           </span>
         </span>
+        <button type="button" className="btn btn--ghost quest-guide-button" data-help="quests.guide" onClick={props.onGuide}>Show guide</button>
         <span className="quest-caret">{open ? "▾" : "▸"}</span>
-      </button>
+      </div>
       {open ? (
         <div className="quest-card-body">
           {q.description ? <p className="quest-description">{q.description}</p> : null}

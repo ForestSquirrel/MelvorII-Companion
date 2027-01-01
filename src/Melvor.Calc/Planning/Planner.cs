@@ -75,14 +75,22 @@ public sealed class Planner
     }
 
     private Action<string, int, int>? _inner;
+    private PlanSales? _sales;
 
     /// <summary>Agility technique XP (technique entity id → XP), as the plan has it so far; course runs add to it.</summary>
     private readonly Dictionary<string, double> _tech;
     private readonly Dictionary<string, double> _startTech;
 
     /// <summary>Runs every goal in order; <paramref name="progress"/> follows the goals and any long search inside one.</summary>
-    /// <remarks>Deprecated for interactive planning. Kept for legacy callers and numerical comparisons.</remarks>
-    public PlanResult Run(IReadOnlyList<PlanGoal> goals, Action<PlanProgress>? progress = null)
+    public PlanResult Run(IReadOnlyList<PlanGoal> goals, Action<PlanProgress>? progress = null, PlanSales? sales = null)
+    {
+        if (sales is null) return RunOnce(goals, progress);
+        return sales.Run(goals, _startBank, () =>
+            new Planner(_rates, _startXp, _startBank, _cancel, _lists, _planOvernight, _planFightSupplies, _startTech)
+            { _sales = sales }.RunOnce(goals, progress));
+    }
+
+    private PlanResult RunOnce(IReadOnlyList<PlanGoal> goals, Action<PlanProgress>? progress)
     {
         var steps = new List<PlanStep>();
         _killGoals = goals.OfType<KillGoal>().ToList();
@@ -96,6 +104,7 @@ public sealed class Planner
             _overnight = goals[i].Overnight ?? _planOvernight;
             _fightSupplies = goals[i].FightSupplies ?? _planFightSupplies;
             steps.Add(Solve(goals[i]));
+            _sales?.Snapshot(_bank);
             progress?.Invoke(new PlanProgress(i + 1, goals.Count, "planning", 0, 0));
         }
         _inner = null;
@@ -254,6 +263,7 @@ public sealed class Planner
     {
         public sealed record Xp(double Total) : Stop;
         public sealed record Actions(double Count) : Stop;
+        public sealed record Gold(double Amount, ActionGoal Goal) : Stop;
         public sealed record Made(string ItemId, double Quantity) : Stop;
         public sealed record Technique(string Id, double Total) : Stop;
     }
@@ -281,6 +291,7 @@ public sealed class Planner
         {
             Stop.Xp x => x.Total,
             Stop.Actions a => a.Count,
+            Stop.Gold g => g.Amount,
             Stop.Made m => m.Quantity,
             Stop.Technique t => t.Total,
             _ => 0,
@@ -337,6 +348,7 @@ public sealed class Planner
             {
                 Stop.Xp => row.XpPerHour,
                 Stop.Actions => row.ActionsPerHour,
+                Stop.Gold g => _sales!.Rate(g.Goal, row),
                 Stop.Made m => row.Gives.GetValueOrDefault(m.ItemId),
                 Stop.Technique t => row.Progress?.GetValueOrDefault(t.Id) ?? 0,
                 _ => 0,
@@ -819,14 +831,36 @@ public sealed class Planner
         var ids = g.Rows.ToHashSet(StringComparer.Ordinal);
         var step = new PlanStep { GoalId = g.Id, Title = $"{string.Join(" / ", g.Rows)} × {g.Count:N0}", Skill = g.Skill, RowId = g.Rows.Count == 1 ? g.Rows[0] : null };
         var names = new List<string>();
-        RunSkill(step, g.Skill, new Stop.Actions(Math.Max(0, g.Count)), (rows, _) =>
+        Stop stop = new Stop.Actions(Math.Max(0, g.Count));
+        if (g.GoldTarget is double target)
+        {
+            step.Title = $"{_rates.SkillName(g.Skill)} · {target:N0} GP";
+            var selected = Rows(g.Skill).Where(r => ids.Contains(r.RowId)).ToList();
+            if (_sales is null || target <= 0 || !double.IsFinite(target) || selected.Count == 0)
+            {
+                step.Reached = false;
+                step.Notes.Add("Choose an available action and a positive GP target.");
+                return step;
+            }
+            double work = _sales.Work(g, selected);
+            step.Title = $"{Names(selected.Select(r => r.Name).Distinct())} · {target:N0} GP";
+            if (work <= 0) return step;
+            if (!selected.Any(r => _sales.Rate(g, r) > 0))
+            {
+                step.Reached = false;
+                step.Notes.Add("Select an output to sell. This action earns no direct GP.");
+                return step;
+            }
+            stop = new Stop.Gold(work, g);
+        }
+        RunSkill(step, g.Skill, stop, (rows, _) =>
         {
             var mine = rows.Where(r => ids.Contains(r.RowId)).ToList();
             if (names.Count == 0) names.AddRange(mine.Select(r => r.Name));
             // Actions per hour of total time (a potion that speeds the action up but takes longer to make loses).
-            return mine.Where(r => r.Unlocked && r.ActionsPerHour > 0)
+            return mine.Where(r => r.Unlocked && r.ActionsPerHour > 0 && (stop is not Stop.Gold || _sales!.Rate(g, r) > 0))
                 .Select(r => (Row: r, Cost: InputCost(r, 1, null).Hours))
-                .OrderBy(x => double.IsFinite(x.Cost) ? 0 : 1).ThenByDescending(x => x.Row.ActionsPerHour / (1 + (double.IsFinite(x.Cost) ? x.Cost : 0)))
+                .OrderBy(x => double.IsFinite(x.Cost) ? 0 : 1).ThenByDescending(x => (stop is Stop.Gold ? _sales!.Rate(g, x.Row) : x.Row.ActionsPerHour) / (1 + (double.IsFinite(x.Cost) ? x.Cost : 0)))
                 .Select(x => x.Row).FirstOrDefault();
         }, g.Id);
         if (names.Count == 0)
@@ -843,7 +877,7 @@ public sealed class Planner
         }
         if (!step.Reached) step.Notes.Add(names.Count == 1 ? $"{names[0]} isn't unlocked yet — add a level goal before it." : "None of these is unlocked yet — add a level goal before it.");
         string what = names.Count == 1 ? names[0] : names.Count <= 3 ? string.Join(" / ", names) : $"any of {names.Count} {_rates.SkillName(g.Skill)} actions";
-        return Retitle(step, $"{what} × {g.Count:N0}");
+        return g.GoldTarget != null ? step : Retitle(step, $"{what} × {g.Count:N0}");
     }
 
     private static PlanStep Retitle(PlanStep s, string title)
@@ -1233,7 +1267,7 @@ public sealed class Planner
         foreach (var (c, q) in r.Currencies) step.Currencies[c] = step.Currencies.GetValueOrDefault(c) + q * uses;
         step.Notes.Add(r.Kind switch
         {
-            PlanRecipe.Shop => $"{r.Name}: bought (no time; GP taken as free).",
+            PlanRecipe.Shop => $"{r.Name} bought instantly. The plan assumes you can afford it.",
             PlanRecipe.Open => $"{r.Name}: no time; expected drops, the other items go to the bank.",
             _ => $"{r.Name}: no time.",
         });
@@ -1341,6 +1375,7 @@ public sealed class Planner
             finally { _inFightSupplies--; }
         }
         Apply(step, new PlanRow("enemy:" + f.EnemyId, f.Name, true, 0, f.XpPerHour.Values.Sum(), f.KillsPerHour, f.Gives, f.Costs), hours);
+        if (f.GoldPerHour > 0) step.Produced[PlanSales.Gp] = f.GoldPerHour * hours;
         foreach (var (skill, perHour) in f.XpPerHour)
         {
             if (perHour <= 0) continue;
@@ -1874,6 +1909,8 @@ public sealed class Planner
                 }
                 _xp[s] = xp;
             }
+            if (current?.GoldPerHour > 0)
+                step.Produced[PlanSales.Gp] = step.Produced.GetValueOrDefault(PlanSales.Gp) + current.GoldPerHour * hours;
             foreach (var (id, perHour) in current?.Gives ?? new Dictionary<string, double>()) dropped[id] = dropped.GetValueOrDefault(id) + perHour * hours;
             foreach (var (id, perHour) in current?.Costs ?? new Dictionary<string, double>()) used[id] = used.GetValueOrDefault(id) + perHour * hours;
             if (current?.FoodHp is { PerHour: > 0 } fh) { foodHp += fh.PerHour * hours; foodOf ??= fh; }

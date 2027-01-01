@@ -2098,13 +2098,7 @@ function SavedDetails({ plan, skills }: { plan: SavedPlan; skills: CalcSkill[] }
 export function NamedPlans({ onOpen, skills }: { onOpen: (p: SavedPlan) => void; skills: CalcSkill[] }) {
   const plans = useNamedPlans();
   const [deleting, setDeleting] = useState<SavedPlan>();
-  const [a, setA] = useState<string>();
-  const [b, setB] = useState<string>();
   const [error, setError] = useState(false);
-  const estimated = plans.filter((p): p is NamedPlan => !!p.result);
-  const pa = estimated.find(p => p.name === a);
-  const pb = estimated.find(p => p.name === b);
-  const diff = useMemo(() => (pa && pb ? planDifferences(pa, pb) : []), [pa, pb]);
   if (!plans.length) return <p className="planner-hint">No saved plans yet. Add a goal and choose Save plan above.</p>;
   return (
     <section className="planner-card saved-plans" data-help="next.plans">
@@ -2113,8 +2107,6 @@ export function NamedPlans({ onOpen, skills }: { onOpen: (p: SavedPlan) => void;
           setDeleting(undefined);
           if (!deletePlan(deleting.name)) return setError(true);
           setError(false);
-          if (a === deleting.name) setA(undefined);
-          if (b === deleting.name) setB(undefined);
         }}>
         Delete the saved copy of <strong>{deleting.name}</strong>? Your open goals and drafts stay in the Planner.
       </PlannerDeleteDialog>}
@@ -2137,61 +2129,6 @@ export function NamedPlans({ onOpen, skills }: { onOpen: (p: SavedPlan) => void;
           ))}
         </tbody>
       </ExploreTable>
-      {estimated.length >= 2 ? (
-        <div className="next-compare" data-help="next.compare">
-          <div className="next-ask-row">
-            <span className="field-label">Compare</span>
-            <Select value={a ?? ""} onChange={(v) => setA(String(v))} aria-label="First plan">
-              <option value="">—</option>
-              {estimated.map((p) => (
-                <option key={p.name} value={p.name}>
-                  {p.name}
-                </option>
-              ))}
-            </Select>
-            <span className="field-label">with</span>
-            <Select value={b ?? ""} onChange={(v) => setB(String(v))} aria-label="Second plan">
-              <option value="">—</option>
-              {estimated.map((p) => (
-                <option key={p.name} value={p.name}>
-                  {p.name}
-                </option>
-              ))}
-            </Select>
-          </div>
-          {pa && pb && pa !== pb ? (
-            <>
-              <div className="next-columns">
-                {[pa, pb].map((p) => (
-                  <div key={p.name} className="planner-card">
-                    <div className="planner-card-head">
-                      <h3>{p.name}</h3>
-                    </div>
-                    <p>
-                      {p.result.next ? `First: ${actionLabel[p.result.next.kind]}${p.result.next.what}` : "—"} ·{" "}
-                      {p.result.mode === "advance" ? `saves ${hrs(p.result.bestHours)}`
-                        : p.result.reached ? `${hrs(p.result.bestHours)} to the goal` : "out of reach"}
-                    </p>
-                    <ol className="next-list">
-                      {p.result.stretches.map((s, i) => (
-                        <li key={i}>
-                          {hrs(s.from)}{s.kind !== "get" && `–${hrs(s.to)}`} · {s.kind === "idle" ? "nothing (stalled)" : s.name}
-                          {s.fight?.loadout && ` · ${fightSetup(s.fight.loadout)}`}
-                        </li>
-                      ))}
-                    </ol>
-                  </div>
-                ))}
-              </div>
-              <ul className="next-list">
-                {diff.map((d, i) => (
-                  <li key={i}>{d}</li>
-                ))}
-              </ul>
-            </>
-          ) : null}
-        </div>
-      ) : null}
     </section>
   );
 }

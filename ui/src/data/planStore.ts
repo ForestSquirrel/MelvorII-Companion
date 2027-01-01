@@ -3,7 +3,7 @@ import { useSyncExternalStore } from "react";
 import { api } from "../api/client";
 import type { JobStatus, LuckLevel, PlanGoal, PlanFarming, PlanLoadout, WorldPlanRequest, WorldPlanResult } from "../api/types";
 import { defaultRules, plannerRequest, resolvePlotChoices, type PlannerRules } from "./plannerRequest";
-import { savePlan, type NamedPlan, type SavedPlan } from "./worldPlans";
+import { nextPlanName, savePlan, type NamedPlan, type SavedPlan } from "./worldPlans";
 import { capturePlan, separateGoals, planSignature, recoverPlan, type PlanDocument } from "./planDocument";
 import { DEFAULT_PLAN_LOADOUT } from "./planLoadout";
 import { defaultLists, loadLists, saveLists, updateLists, type PlanItemLists } from "./planLists";
@@ -11,7 +11,7 @@ import { plannerLayout } from "./plannerLayout";
 
 /**
  * The Planner's plan, kept outside the screen so it survives switching screens (and is saved in localStorage):
- * the ordered goals, and the host job working them out. Any tab can add goals ("+ Plan").
+ * the ordered goals, and the host job working them out. Other screens add goals with "+ v2".
  */
 export interface PlanState {
   goals: PlanGoal[];
@@ -743,6 +743,12 @@ export function followedPlan(named: SavedPlan[], trackingId?: string, saveId?: s
 // Loading an estimate leaves Following alone until the user starts a run.
 export function openPlan(entry: SavedPlan | Draft, luck: LuckLevel, setLuck: (luck: LuckLevel) => void,
     named: SavedPlan[], trackingId?: string, saveId?: string) {
+  // Reserve the current draft's displayed name before switching from either planner.
+  if (state.special ? !state.standaloneName : !state.listName && state.goals.length) {
+    const names = [...named, ...state.drafts.map(d => ({ name: d.name ?? "" }))];
+    if (state.special && state.listName) names.push({ name: state.listName });
+    setPlanName(nextPlanName(names));
+  }
   const following = !!trackingId && state.result?.trackingId === trackingId;
   const match = "request" in entry ? entry : named.find(p => p.name === entry.name);
   const saved = match?.result ? match : undefined;

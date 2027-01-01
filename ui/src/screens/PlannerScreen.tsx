@@ -8,7 +8,7 @@ import type { CalcRow, CalcSkill, JobStatus, PlanGoal, PlanQuantity, TrainSpot, 
 import { CandidateGear } from "../components/combat/CandidateGear";
 import { IconPicker } from "../components/IconPicker";
 import { enemyPickerOptions } from "../components/combat/enemyOptions";
-import { ItemList, ItemPicker } from "../components/PlannerItemPicker";
+import { ItemList, GoalItemPicker } from "../components/PlannerItemPicker";
 import { ItemIcon } from "../components/ItemIcon";
 import { ObjectRefChip } from "../components/ObjectRefChip";
 import { Select } from "../components/Select";
@@ -17,7 +17,7 @@ import type { GuildLink, TrainingLink } from "../data/Navigation";
 import { useFetch } from "../data/useFetch";
 import {
   activeGoals, addGoalTab, cancelPlan, computePlan, duplicateTab, moveTab, planKey, planTabs, removeGoal, selectTab,
-  setGoalMeta, setPlanName, updateGoal, usePlan, setAlwaysBestLoadout, setFarming, setHunting, ensureLists, resetLists, setLists, setRules,
+  setGoalMeta, updateGoal, usePlan, setAlwaysBestLoadout, setFarming, setHunting, ensureLists, resetLists, setLists, setRules,
   GOAL_COLORS, type PlanTab, tabId, discardStopped, followedPlan, openGoalList, runQuestion, openPlan, forgetDraft, previewQuestion, closePreview,
 } from "../data/planStore";
 import { capturePlan, planSignature } from "../data/planDocument";
@@ -226,7 +226,6 @@ export function PlannerScreen({ hostConnected, onOpenCalc, saveReadAt, initialTa
     setQuestion(undefined);
     setSection(0);
     setOriginal(false);
-    if (plan.special ? !plan.standaloneName : !plan.listName && plan.goals.length) setPlanName(planName);
     setAllSteps(false);
     openPlan(entry, luck, setLuck, named, track?.tracking ? track.trackingId : undefined, saveId);
     toTop();
@@ -269,7 +268,7 @@ export function PlannerScreen({ hostConnected, onOpenCalc, saveReadAt, initialTa
     else void computePlan(luck, saveId, true);
   };
   if (!hostConnected) return <div className="screen"><div className="empty-state">
-    <div className="empty-state-title">The Planner needs the tool running</div>
+    <div className="empty-state-title">Planner v2 (Beta) needs the tool running</div>
     <div className="empty-state-text">Connect to the local tool to plan from your save.</div>
   </div></div>;
 
@@ -323,7 +322,7 @@ export function PlannerScreen({ hostConnected, onOpenCalc, saveReadAt, initialTa
               : <button type="button" className="btn" data-help="planner.closePanel" onClick={() => setPanel(undefined)}>Cancel</button>}
           </div>
         </> : <>
-        <h1 className="screen-title">Planner</h1>
+        <h1 className="screen-title">Planner v2 (Beta)</h1>
         <div className="plan-controls">
           <PlanSwitcher key={planName} name={planName} live={live} skills={skills.value ?? []} plans={named} luck={luck} saveId={saveId} canSave={canSave} dirty={!!unsaved}
             activate={activate} create={createPlan} manage={() => setPanel("plans")} returnToList={returnToList} />
@@ -487,7 +486,7 @@ export function PlannerScreen({ hostConnected, onOpenCalc, saveReadAt, initialTa
           <section className="planner-card journey-start">
             <h2 className="planner-pane-title">What do you want to achieve?</h2>
             <GoalChoices skills={skills.value ?? []} create={setDraftGoal} ask={quick} />
-            <a className="empty-state-link" data-help-open="planner#about" href="#help">How the Planner works</a>
+            <a className="empty-state-link" data-help-open="planner#about" href="#help">How Planner v2 works</a>
           </section>
         ) : !plan.special && current ? (
           <GoalTabView showAll={showAll} key={current.id} tab={current} tabs={tabs} stats={stats.get(current.id)}
@@ -853,7 +852,9 @@ function GoalEditor({ goal, skills, set }: { goal: PlanGoal; skills: CalcSkill[]
     case "item":
       return (
         <>
-          <ItemPicker value={goal.item} onChange={(item) => set({ item })} />
+          <div className="planner-item-field" data-help="planner.item">
+            <GoalItemPicker value={goal.item} onChange={item => set({ item })} />
+          </div>
           <span>×</span>
           <NumberInput value={goal.quantity} onChange={(quantity) => set({ quantity })} />
           {goal.kind === "item" && <CountBank goal={goal} set={set} title="Off: from scratch, the item and its inputs all made (your bank is ignored)" />}

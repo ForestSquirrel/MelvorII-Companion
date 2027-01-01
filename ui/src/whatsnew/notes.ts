@@ -17,10 +17,63 @@ export interface WhatsNew {
   /** Identity of these notes (usually the release they ship with). Changing it shows the popup again. */
   version: string;
   title?: string;
-  /** Optional line under the title. */
+  /** Optional paragraphs under the title. Use blank lines and **bold**. */
   intro?: string;
   sections: WhatsNewSection[];
 }
+
+const v112: WhatsNew = {
+  version: "1.1.2",
+  title: "GP goals and quest guides",
+  sections: [
+    {
+      heading: "GP goals in the Stable Planner",
+      tone: "feature",
+      items: [
+        "Choose “Do an action” and switch to “Until I earn N GP”. The estimate includes GP drops and planned sales, minus shop costs.",
+        "Turn “Count bank” on to reach a total balance, or off to earn the full amount from scratch.",
+        "Set “Sell by default” in Item lists, then adjust what to sell for each activity in Tree view. The Planner keeps supplies you’ll need later.",
+        "“Ready to sell” means your loot can cover the remaining GP. Sell it yourself in the game.",
+      ],
+    },
+    {
+      heading: "Quicker setup",
+      items: [
+        "New goals and targets in Stable open for editing right away. The controls stay in place while the plan updates.",
+        "Search by name or browse icons to choose skills, actions and items. Both planners show your bank counts in the item picker.",
+        "In Stable’s Item lists, filter by name, source or bank stock and add or remove all matching items at once.",
+      ],
+    },
+    {
+      heading: "More detail in the Quests tab",
+      tone: "feature",
+      items: [
+        "Choose “Show guide” on any quest to see the skill levels you need and what to do step by step, including what to equip on your toolbelt.",
+        "Follow the list or graph to see how to get each item and which earlier quests you need to complete. Hide the task list for more room.",
+        "Select an item in the guide to compare all its available sources.",
+        "Select a blocker in the Quests tab to jump straight to the requirement you need to meet.",
+      ],
+    },
+    {
+      heading: "Simulator fix",
+      tone: "hotfix",
+      items: [
+        "The Thieving and Hunting setup panels now fit without horizontal scrolling, even with long target names.",
+      ],
+    },
+  ],
+};
+
+const v111: WhatsNew = {
+  version: "1.1.1",
+  title: "A note on the new Planner",
+  intro: `I apologize for shipping the new Planner before it was ready. In trying to expand its capabilities, I overlooked the simplicity and usability that many of you valued in the original.
+
+With **v1.1.1**, the original Planner is back, and the new Planner will remain available as an opt-in Beta. Both operate independently, with an option to transfer plans from the original to the Beta.
+
+Thank you for your honest feedback, patience, and support. I hope this strikes a better balance between preserving what already worked and exploring new possibilities.`,
+  sections: [],
+};
 
 const v110: WhatsNew = {
   version: "1.1.0",
@@ -100,7 +153,7 @@ const v100: WhatsNew = {
   ],
 };
 
-export const RELEASE_NOTES = [v110, v100] as const;
+export const RELEASE_NOTES = [v112, v111, v110, v100] as const;
 const latest = RELEASE_NOTES[0];
 const SEEN_KEY = "melvor-calc.whatsNewHidden";
 

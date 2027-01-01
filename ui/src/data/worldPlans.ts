@@ -116,7 +116,7 @@ const subscribe = (l: () => void) => {
   return () => listeners.delete(l);
 };
 
-function read<T>(key: string, fallback: T): T {
+function read<T>(key: string, fallback: T, failed: T = fallback): T {
   try {
     const raw = localStorage.getItem(key);
     if (!raw) return fallback;
@@ -129,7 +129,7 @@ function read<T>(key: string, fallback: T): T {
     }
     return value as T;
   } catch {
-    return fallback;
+    return failed;
   }
 }
 
@@ -166,6 +166,17 @@ export function useNamedPlans(): SavedPlan[] {
 export function savePlan(plan: SavedPlan) {
   const list = read<SavedPlan[]>(PLANS_KEY, []).filter((p) => p.name !== plan.name);
   return write(PLANS_KEY, [...list, plan]);
+}
+
+/** Always append a new plan. Reserve names from the open workspace and drafts too. */
+export function savePlanCopy(plan: SavedPlan & { editor: PlanDocument }, reserved: (string | undefined)[]) {
+  const list = read<SavedPlan[] | null>(PLANS_KEY, [], null);
+  if (!list) return;
+  const used = new Set([...reserved, ...list.map(p => p.name)].map(name => name?.trim().toLowerCase()));
+  let name = plan.name;
+  for (let n = 2; used.has(name.toLowerCase()); n++) name = `${plan.name} (${n})`;
+  const copy = { ...plan, name };
+  return write(PLANS_KEY, [...list, copy]) ? copy : undefined;
 }
 
 export function deletePlan(name: string) {

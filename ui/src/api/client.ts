@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import type {
   AstroConstellation,
+  DiagnosticPlanner,
   DiagnosticRunList,
   DiagnosticReview,
   AcquisitionNode,
@@ -38,6 +39,7 @@ import type {
   TrainRequest,
   TrainStatus,
   Quest,
+  GuideQuest,
   LiveState,
   Money,
   FoodList,
@@ -47,6 +49,13 @@ import type {
   Mastery,
   UpdateInfo,
   UpdateProgress,
+  ClassicPlanGoal,
+  PlanResult,
+  PlanBaseline,
+  PlanTrackNode,
+  PlanTrack,
+  PlanFarming,
+  PlanLoadout,
   PlanLists,
   PlanTask,
   PlanPassiveSetup,
@@ -107,6 +116,7 @@ export const api = {
   equipment: () => request<EquipmentState>("/api/equipment"),
   calcSkills: () => request<CalcSkill[]>("/api/calc"),
   quests: () => request<Quest[]>("/api/quests"),
+  questGuide: (id: string) => request<GuideQuest[]>(`/api/quests/${encodeURIComponent(id)}/guide`),
   live: () => request<LiveState>("/api/live"),
   money: () => request<Money>("/api/money"),
   food: (body: FoodRequest = {}) => request<FoodList>("/api/food", { method: "POST", body: JSON.stringify(body) }),
@@ -154,6 +164,29 @@ export const api = {
   worldTrack: (route = false) => request<WorldTrack>("/api/world/track" + (route ? "?route=true" : "")),
   worldNoteDone: (id: string) => request<WorldTrack>(`/api/world/track/note/${encodeURIComponent(id)}`, { method: "POST" }),
   worldTrackStop: () => request<void>("/api/world/track", { method: "DELETE" }),
+  planStart: (
+    goals: ClassicPlanGoal[],
+    alwaysBestLoadout = false,
+    whitelist: string[] = [],
+    blacklist: string[] = [],
+    overnight = false,
+    fightSupplies = true,
+    farming: PlanFarming = {},
+    mergeShared = false,
+    loadout?: PlanLoadout,
+    sellByDefault: string[] = [],
+  ) =>
+    request<JobStatus<PlanResult>>("/api/plan", {
+      method: "POST",
+      body: JSON.stringify({ goals, alwaysBestLoadout, whitelist, blacklist, overnight, fightSupplies, farming, mergeShared, loadout, sellByDefault }),
+    }),
+  planStatus: (id: string) => request<JobStatus<PlanResult>>(`/api/plan/${encodeURIComponent(id)}`),
+  planCancel: (id: string) => request<void>(`/api/plan/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  planInputs: (skills: string[], combat: boolean) =>
+    request<{ signature: string }>(`/api/plan/inputs?skills=${encodeURIComponent(skills.join(","))}&combat=${combat}`),
+  planProgress: () => request<{ xp: Record<string, number> }>("/api/plan/progress"),
+  planTrack: (nodes: PlanTrackNode[], baseline: PlanBaseline) =>
+    request<PlanTrack>("/api/plan/progress", { method: "POST", body: JSON.stringify({ nodes, baseline }) }),
   planPassiveSetup: () => request<PlanPassiveSetup>("/api/plan/passive-setup"),
   planListDefaults: () => request<PlanLists>("/api/plan/lists/defaults"),
   planMasteryTask: (task: string) => request<PlanTask>(`/api/plan/mastery-task?task=${encodeURIComponent(task)}`),
@@ -207,16 +240,16 @@ export const diagnostics = {
   async runs(): Promise<DiagnosticRunList> {
     return (await diagnosticPost("runs", {})).json();
   },
-  async review(runId: string, includeSave: boolean): Promise<DiagnosticReview> {
-    return (await diagnosticPost("review", { runId: runId || null, includeSave })).json();
+  async review(planner: DiagnosticPlanner, runId: string, includeSave: boolean): Promise<DiagnosticReview> {
+    return (await diagnosticPost("review", { planner, runId: runId || null, includeSave })).json();
   },
-  async export(files: DiagnosticReview["files"]): Promise<string | undefined> {
-    const response = await diagnosticPost("export", { files });
+  async export(planner: DiagnosticPlanner, files: DiagnosticReview["files"]): Promise<string | undefined> {
+    const response = await diagnosticPost("export", { planner, files });
     if (response.status === 204) return;
     if (response.headers.get("content-type")?.startsWith("application/zip")) {
       const link = document.createElement("a");
       link.href = URL.createObjectURL(await response.blob());
-      link.download = "melvor-report.zip";
+      link.download = planner === "stable" ? "melvor-report-stable.zip" : "melvor-report-v2-beta.zip";
       link.click();
       window.setTimeout(() => URL.revokeObjectURL(link.href), 30000);
       return "Encrypted ZIP download requested.";

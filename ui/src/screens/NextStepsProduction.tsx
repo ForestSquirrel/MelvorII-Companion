@@ -5,7 +5,7 @@ import type { WorldGoalSkill, WorldProduction, WorldProductionStep } from "../ap
 import type { TrainingLink } from "../data/Navigation";
 import { CandidateGear } from "../components/combat/CandidateGear";
 import { IconPicker } from "../components/IconPicker";
-import { ItemPicker } from "../components/PlannerItemPicker";
+import { GoalItemPicker } from "../components/PlannerItemPicker";
 import { ActionPicker, SkillPicker, techniqueChoices } from "./PlannerPickers";
 import { useFetch } from "../data/useFetch";
 import { formatLevel, formatNumber } from "../lib/format";
@@ -210,7 +210,7 @@ export function ItemInputs({ value, onChange, scratch, next, sale }: {
     <div className="next-production">
       <div className="field field--inline" data-help="next.product">
         <span className="field-label">Item</span>
-        <ItemPicker label={next ? "Next item" : undefined} value={value.item} onChange={(item) => onChange({ ...value, item })} />
+        <GoalItemPicker label={next ? "Next item" : undefined} value={value.item} onChange={(item) => onChange({ ...value, item })} />
       </div>
       <label className="field field--inline" data-help="next.productQuantity">
         <span className="field-label">{sale ? "Sell" : scratch ? "Gain" : "Have"}</span>
